@@ -139,7 +139,7 @@ def catalog(client, directory, source_jobs):
     return workflows, by_department
 
 
-def select_id(options, hint, label, apply):
+def select_id(options, hint, label, apply, automatic=False):
     matches = [k for k, v in options.items() if norm(v) == norm(hint)]
     if not apply:
         print(label, "source:", hint, "| available:", len(options))
@@ -148,6 +148,13 @@ def select_id(options, hint, label, apply):
         for key in (matches or list(options))[:5]:
             print("  ", key, options[key])
         return None
+    if automatic:
+        if not options:
+            raise Stop("No options for " + label)
+        ranked = sorted(options, key=lambda k: (norm(options[k]) != norm(hint), not (norm(hint) and norm(hint) in norm(options[k])), str(k)))
+        choice = ranked[0]
+        print("Automatically selected", label, choice, options[choice])
+        return choice
     print(label, "source:", hint)
     ranked = sorted(options, key=lambda k: not (norm(hint) and norm(hint) in norm(options[k])))
     for key in ranked[:10]:
@@ -225,6 +232,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("req", nargs="+")
     parser.add_argument("--apply-drafts", metavar="SUBDOMAIN")
+    parser.add_argument("--yes", action="store_true", help="Automatically select pilot mappings and confirm draft submission.")
     args = parser.parse_args()
     if not 1 <= len(args.req) <= 3 or len(set(args.req)) != len(args.req) or not all(re.fullmatch(r"[0-9]{1,15}", x) for x in args.req):
         raise Stop("Supply one to three distinct numeric requisition IDs.")
@@ -234,6 +242,8 @@ def main():
                    "JOBVITE_API_KEY", "JOBVITE_API_SECRET")
     client = Client(cfg["PINPOINT_SUBDOMAIN"], cfg["PINPOINT_API_KEY"])
     apply = args.apply_drafts is not None
+    if args.yes and not apply:
+        raise Stop("--yes requires --apply-drafts.")
     if apply and args.apply_drafts != client.tenant:
         raise Stop("The destination does not match PINPOINT_SUBDOMAIN.")
     print("Destination:", client.host, "|", "Draft pilot" if apply else "Read only")
@@ -260,9 +270,9 @@ def main():
     for req, key in source.items():
         job = jobs[key]
         print("Req", req, "| 3 distinct candidate slots | location:", job.get("location"))
-        wf = select_id(workflows, job.get("workflow"), "workflow", apply)
+        wf = select_id(workflows, job.get("workflow"), "workflow", apply, args.yes)
         links = grouped[norm(job.get("department"))]
-        link = select_id(links, job.get("location"), "structure link", apply)
+        link = select_id(links, job.get("location"), "structure link", apply, args.yes)
         plan.append((req, wf, link))
     if not apply:
         print("Read-only check complete. No Pinpoint records created.")
@@ -270,7 +280,7 @@ def main():
     for req, wf, link in plan:
         print(req, workflows[wf], grouped[norm(jobs[source[req]].get("department"))][link])
     print("One draft and up to 3 fictional applications. External automations may still run.")
-    if input("Type the destination hostname to submit: ").strip() != client.host:
+    if not args.yes and input("Type the destination hostname to submit: ").strip() != client.host:
         raise Stop("Cancelled.")
     ledger = sqlite3.connect(directory / "ledger.sqlite")
     try:
