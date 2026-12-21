@@ -117,3 +117,38 @@ class CatalogTest(unittest.TestCase):
                                            {"data":[{"id":"2"}],"links":{"next":None}}])
         self.assertEqual(len(list(client.rows("departments"))), 2)
         self.assertEqual(client.request.call_count, 2)
+
+
+@patch("builtins.print")
+class SingleDraftTest(unittest.TestCase):
+    def test_multi_write_rejected(self, output):
+        from ats.pilot import main
+        with patch("sys.argv", ["pilot", "101", "102", "--apply-drafts", "example"]):
+            with self.assertRaisesRegex(Stop, "exactly one"):
+                main()
+
+    def test_single_draft_end_to_end(self, output):
+        from ats.pilot import main
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        client = Fake()
+        client.host = "example.pinpointhq.com"
+        client.tenant = "example"
+        source = {"J1": {"requisitionId":"101", "department":"Demo", "workflow":"Intake", "location":"London"}}
+        with (TemporaryDirectory() as tmp,
+              patch("ats.pilot.ROOT", Path(tmp)),
+              patch("sys.argv", ["pilot", "101", "--apply-drafts", "example"]),
+              patch("ats.pilot.settings", return_value={"PINPOINT_SUBDOMAIN":"example","PINPOINT_API_KEY":"fake"}),
+              patch("ats.pilot.Client", return_value=client),
+              patch("ats.pilot.connection_settings", return_value={}),
+              patch("ats.pilot.load_jobs", return_value=source),
+              patch("ats.pilot.first_three", return_value=[("J1", i) for i in [1,2,3]]) as select,
+              patch("ats.pilot.catalog", return_value=({"8":"Intake"},{"demo":{"5":"Demo / London"}})),
+              patch("builtins.input", side_effect=["", "5", client.host]*2)):
+            main()
+            main()
+            select.assert_called_with({}, ["J1"])
+            self.assertEqual(len(client.posts), 4)
+            self.assertEqual(client.posts[0]["data"]["attributes"]["status"], "draft")
+            for item in client.posts[1:]:
+                self.assertEqual(item["data"]["relationships"]["job"]["data"]["id"], "1")

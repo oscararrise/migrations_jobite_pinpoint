@@ -149,11 +149,12 @@ def select_id(options, hint, label, apply):
             print("  ", key, options[key])
         return None
     print(label, "source:", hint)
-    if len(matches) == 1:
-        print("Exact match:", matches[0], options[matches[0]])
-    for key, value in list((k, v) for k, v in options.items() if norm(hint) in norm(v))[:10]:
-        print(key, value)
-    choice = input("Enter target " + label + " ID from catalog.json: ").strip()
+    ranked = sorted(options, key=lambda k: not (norm(hint) and norm(hint) in norm(options[k])))
+    for key in ranked[:10]:
+        print(key, options[key])
+    default = matches[0] if len(matches) == 1 else None
+    prompt = f" [Enter for exact match {default}]" if default else ""
+    choice = input("Enter target " + label + " ID from catalog.json" + prompt + ": ").strip() or default
     if choice not in options:
         raise Stop("Unknown selection. Nothing submitted.")
     return choice
@@ -213,6 +214,7 @@ def execute(client, db, plan):
             if any(row["attributes"].get("title") == title for row in matches):
                 raise Stop("Existing draft found outside this pilot ledger. Reconcile first.")
         remote = submit_once(client, db, marker, body)
+        print("Verified local record for Pinpoint job ID:", remote, "|", title)
         for slot in (1, 2, 3):
             verify_draft(client, remote, title)
             app_id = submit_once(client, db, f"app-{req}-{slot}", application_payload(req, slot, remote))
@@ -221,11 +223,13 @@ def execute(client, db, plan):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("req", nargs=3)
+    parser.add_argument("req", nargs="+")
     parser.add_argument("--apply-drafts", metavar="SUBDOMAIN")
     args = parser.parse_args()
-    if len(set(args.req)) != 3 or not all(re.fullmatch(r"[0-9]{1,15}", x) for x in args.req):
-        raise Stop("Supply three distinct numeric requisition IDs.")
+    if not 1 <= len(args.req) <= 3 or len(set(args.req)) != len(args.req) or not all(re.fullmatch(r"[0-9]{1,15}", x) for x in args.req):
+        raise Stop("Supply one to three distinct numeric requisition IDs.")
+    if args.apply_drafts is not None and len(args.req) != 1:
+        raise Stop("Write mode accepts exactly one requisition per run.")
     cfg = settings("PINPOINT_SUBDOMAIN", "PINPOINT_API_KEY", "JOBVITE_BASE_URL",
                    "JOBVITE_API_KEY", "JOBVITE_API_SECRET")
     client = Client(cfg["PINPOINT_SUBDOMAIN"], cfg["PINPOINT_API_KEY"])
@@ -249,7 +253,7 @@ def main():
     for req, key in source.items():
         print(f"Req {req} | distinct candidates selected: {sum(k == key for k, _ in slots)}/3")
     if slots != {(key, slot) for key in source.values() for slot in (1, 2, 3)}:
-        raise Stop("Not enough distinct dated candidates for all three jobs.")
+        raise Stop("Not enough distinct dated candidates for the selected jobs.")
     print("3/3 Loading Pinpoint workflows and department structures", flush=True)
     workflows, grouped = catalog(client, directory, [jobs[k] for k in source.values()])
     plan = []
@@ -265,12 +269,13 @@ def main():
         return
     for req, wf, link in plan:
         print(req, workflows[wf], grouped[norm(jobs[source[req]].get("department"))][link])
-    print("Up to 3 drafts and 9 fictional applications. External automations may still run.")
+    print("One draft and up to 3 fictional applications. External automations may still run.")
     if input("Type the destination hostname to submit: ").strip() != client.host:
         raise Stop("Cancelled.")
     ledger = sqlite3.connect(directory / "ledger.sqlite")
     try:
         execute(client, ledger, plan)
+        print("Pilot complete. Local ledger contains one draft and three application IDs.")
     finally:
         ledger.close()
 
@@ -278,6 +283,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        raise SystemExit("Stopped. If a POST was in flight, check the ledger before resuming.")
     except Stop as exc:
         raise SystemExit(str(exc))
     except psycopg.Error as exc:

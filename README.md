@@ -199,14 +199,14 @@ the stage IDs in private/rules.local.json.
 
 For the optional pilot, set PINPOINT_SUBDOMAIN and PINPOINT_API_KEY in .env
 alongside the existing Jobvite and REF_* settings. Keep secrets out of Git.
-Use three numeric source requisition numbers. Example with dummy identifiers:
+Check up to three numeric IDs. Write mode accepts only one requisition per run. Example with dummy identifiers:
 
 ```powershell
 python -m ats.pilot 101 102 103
-python -m ats.pilot 101 102 103 --apply-drafts your-subdomain
+python -m ats.pilot 101 --apply-drafts your-subdomain
 ```
 
-The first command is read-only. Check the tenant-specific catalog under
+The first command is read-only. Source and database checks precede department-filtered catalog requests. Check the tenant-specific catalog under
 private/pilot-<subdomain>/catalog.json. The second prompts for exact workflow
 and structure link IDs, then asks for the destination hostname. Verify the
 department and location before proceeding. Check the tenant's webhook and
