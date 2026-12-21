@@ -1,5 +1,5 @@
 """GET only. Never display response records or follow redirects."""
-import getpass
+from .config import settings
 import json
 import re
 from http.client import HTTPSConnection, HTTPException
@@ -33,5 +33,9 @@ def probe(tenant, key):
 
 
 if __name__ == "__main__":
-    tenant = input("Pinpoint subdomain only: ").strip()
-    raise SystemExit(0 if probe(tenant, getpass.getpass("API key: ")) else 1)
+    try:
+        cfg = settings("PINPOINT_SUBDOMAIN", "PINPOINT_API_KEY")
+        ok = probe(cfg["PINPOINT_SUBDOMAIN"], cfg["PINPOINT_API_KEY"])
+    except ValueError as error:
+        raise SystemExit(str(error))
+    raise SystemExit(0 if ok else 1)

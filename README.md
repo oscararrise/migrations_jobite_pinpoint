@@ -1,12 +1,14 @@
 # Jobvite → Pinpoint
 
-Python 3.11+ • standard library • offline preflight and optional read-only probe.
+Python 3.11+ • local configuration • offline preflight and optional read-only probe.
 
 Run from the repository root in PowerShell (replace py with python3 on Linux).
 
 ```powershell
-py -m unittest discover -s tests
-py -m ats examples/demo.json examples/rules.json --as-of 2026-12-21
+python -m pip install -r requirements.txt
+python -m ats.config
+python -m unittest discover -s tests
+python -m ats examples/demo.json examples/rules.json --as-of 2026-12-21
 ```
 
 Expected demo result is two included jobs, two applications for one candidate,
@@ -36,11 +38,25 @@ means eligible for further checks, never authorization to publish.
 ## Optional connectivity check
 
 ```powershell
-py -m ats.probe
+python -m ats.probe
 ```
 
-Use a terminal and a read-only test key. Enter only the tenant subdomain,
-then enter the key at the hidden prompt. No credentials in arguments or files.
+On Windows open the file created by ats.config with
+`code "$env:LOCALAPPDATA\migrations_jobite_pinpoint\.env"`.
+On Linux it defaults to ~/.config/migrations_jobite_pinpoint/.env.
+Running setup again preserves existing values. Only the template belongs in Git.
+Only this file is read. Use single quotes around values containing spaces or #.
+Set PINPOINT_SUBDOMAIN and PINPOINT_API_KEY for the probe. Jobvite keys
+are placeholders until the source client is implemented.
+
+For an optional SSH tunnel set SSH_HOST, SSH_USER, SSH_KEY_PATH (or use an agent)
+and check the ports. Run `python -m ats.db tunnel` and keep that terminal open.
+In a second terminal with the virtual environment active run `python -m ats.db check`
+after filling in DB_NAME, DB_USER and DB_PASSWORD for a read-only role.
+DB_PORT is the loopback port shared by both commands. For local PostgreSQL
+skip the tunnel and set DB_PORT to the actual local port. The check lists table
+names and column counts only. The tunnel requires a reachable SSH server and DB.
+
 GET requests check the first page of jobs, custom fields and hiring workflows
 with stages. The output shows status and page counts only. This is not a full
 inventory. The default jobs listing can omit confidential jobs.
