@@ -86,22 +86,22 @@ def report(cur, schema):
             rows = json.loads(mapping.read_text(encoding="utf-8-sig"))
             result["missing_exact_names"] = mapping_gaps(rows, app["columns"])
         except (ValueError, KeyError, TypeError, AttributeError):
-            print("No se pudo interpretar private/mapping.json")
+            print("Could not parse private/mapping.json")
     target = folder / "source-audit.json"
     target.write_text(json.dumps(result, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
-    print("Diagnóstico Jobvite | Solo lectura | UTC", result["utc"])
+    print("Jobvite audit | Read only | UTC", result["utc"])
     for name, info in tables.items():
         if "rows" in info:
-            print(name, info["rows"], "filas", info.get("max_dates", ""))
+            print(name, info["rows"], "rows", info.get("max_dates", ""))
     for key in (*KEYS["applications"], "missing_keys", "sent_date"):
         if key in app:
             print(key, app[key])
-    print("Columnas applications:", ", ".join(app["columns"]))
+    print("Application columns:", ", ".join(app["columns"]))
     if "missing_exact_names" in result:
-        print("Sin coincidencia exacta en applications:", result["missing_exact_names"])
-    print("Estados en todas las vacantes. recent usa sent_date y la fecha del servidor.")
+        print("No exact match in applications:", result["missing_exact_names"])
+    print("All jobs. Recent uses sent_date and the server date.")
     for state in app.get("states", []):
         print(json.dumps(state, default=str))
     if app.get("states_truncated"):
-        print("Solo se muestran los 200 estados más frecuentes.")
-    print("No se ha aplicado el filtro de vacantes abiertas. Informe:", target)
+        print("Showing the top 200 stages only.")
+    print("All job statuses included. Report:", target)

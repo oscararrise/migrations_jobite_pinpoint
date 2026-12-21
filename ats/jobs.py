@@ -40,7 +40,7 @@ def inventory(fetch, pause=time.sleep, size=SIZE, on_job=None):
         previous = len(seen)
         for job in rows:
             if not isinstance(job, dict):
-                raise RuntimeError("Requisición inválida. Conteo incompleto.")
+                raise RuntimeError("Req ID inválida. Conteo incompleto.")
             stats["received"] += 1
             if str(job.get("jobState")).strip().casefold() != "open":
                 stats["other"] += 1
@@ -60,12 +60,12 @@ def inventory(fetch, pause=time.sleep, size=SIZE, on_job=None):
                 value = job.get(field)
                 if not value or not str(value).strip():
                     gaps[field] += 1
-        print(f"Página {index + 1} | recibidas {len(rows)} | abiertas únicas acumuladas {len(seen)}",
+        print(f"Page {index + 1} | received {len(rows)} | unique open jobs so far {len(seen)}",
               flush=True)
         if len(rows) < size:
             break
         if previous == len(seen):
-            raise RuntimeError("Página completa sin nuevos IDs abiertos. Revisa la paginación.")
+            raise RuntimeError("Page completa sin nuevos IDs abiertos. Revisa la paginación.")
     else:
         raise RuntimeError("Se alcanzó el límite de páginas. Conteo incompleto.")
     stats["open"] = len(seen)
@@ -75,18 +75,18 @@ def inventory(fetch, pause=time.sleep, size=SIZE, on_job=None):
 def main():
     cfg = settings("JOBVITE_BASE_URL", "JOBVITE_API_KEY", "JOBVITE_API_SECRET")
     stats, gaps, totals = inventory(lambda start: page(cfg, start))
-    print("Filas recibidas:", stats["received"], "| Open únicas por eId:", stats["open"])
-    print("Repetidas:", stats["duplicates"], "| Open sin eId:", stats["missing"],
-          "| Estado distinto o ausente:", stats["other"])
-    print("Campos vacíos en abiertas únicas:", dict(gaps))
+    print("Rows received:", stats["received"], "| Unique open jobs by ID:", stats["open"])
+    print("Duplicates:", stats["duplicates"], "| Open without ID:", stats["missing"],
+          "| Unexpected or missing status:", stats["other"])
+    print("Empty fields on unique open jobs:", dict(gaps))
     # Some feeds report a per-page total. Never use it to stop pagination.
     numeric = [int(str(v)) for v in totals if str(v).isdecimal()]
     if numeric:
-        print("Total declarado por página (mín/máx):", min(numeric), max(numeric))
+        print("Reported page totals (min/max):", min(numeric), max(numeric))
         if any(n != stats["received"] for n in numeric):
-            print("Revisar el significado de total antes de conciliar con Jobvite.")
+            print("Check the reported total before reconciling with Jobvite.")
     if stats["received"] != stats["open"]:
-        print("Hay diferencias que revisar antes de migrar.")
+        print("Resolve discrepancies before migration.")
         return 2
     return 0
 

@@ -158,9 +158,9 @@ def main():
         print("Falló PostgreSQL.", error.sqlstate or type(error).__name__,
               diagnosis(error))
         return 1
-    print("PostgreSQL OK | Solo lectura | Tablas y vistas visibles:", len(tables))
+    print("PostgreSQL OK | Read only | Visible tables and views:", len(tables))
     for name, count in tables:
-        print(name, count, "columnas")
+        print(name, count, "columns")
     if not tables:
         print("Verifica el esquema, la base y los permisos de lectura.")
         return 2

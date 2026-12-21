@@ -44,15 +44,15 @@ def probe(cfg):
             body = json.load(response)
             rows = body.get(collection) if isinstance(body, dict) else None
             if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
-                print("Respuesta inesperada. Se esperaba una lista", collection)
+                print("Unexpected response. Expected a list", collection)
                 success = False
                 continue
-            print("Registros en muestra:", len(rows))
+            print("Sample records:", len(rows))
             if not rows:
                 continue
             if resource == "job":
                 job = rows[0]
-                print("Estado Open:", job.get("jobState") == "Open",
+                print("Open status:", job.get("jobState") == "Open",
                       "| eId:", bool(job.get("eId")), "| workflow:", bool(job.get("workflow")),
                       "| customField:", "customField" in job)
             else:
@@ -62,7 +62,7 @@ def probe(cfg):
                 print("application.eId:", bool(app.get("eId")), "| sentDate:", "sentDate" in app,
                       "| job.eId:", isinstance(job, dict) and bool(job.get("eId")))
         except (HTTPException, OSError, ValueError) as error:
-            print(resource, type(error).__name__, "Revisa red, credenciales y formato de respuesta.")
+            print(resource, type(error).__name__, "Check network, credentials and response format.")
             return False
         finally:
             conn.close()

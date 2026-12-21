@@ -26,7 +26,7 @@ LABELS = {
     "req_probationnotice": "Offer probation notice", "country_for_hibob": "Country",
     "contract_type": "Contract type", "working_type": "Working type", "business_unit": "Business unit",
 }
-DECISIONS = ("En proceso", "Final reciente", "Final fuera de plazo", "Revisar")
+DECISIONS = ("In process", "Recent final", "Final outside window", "Review")
 
 
 def load_jobs(cfg):
@@ -36,7 +36,7 @@ def load_jobs(cfg):
     if not jobs or stats["received"] != len(jobs):
         raise ValueError("Inventario vacío o inconsistente. Revisa python -m ats.jobs.")
     if any(str(t).isdecimal() and int(t) > len(jobs) for t in totals):
-        raise ValueError("El total informado por Jobvite supera las vacantes recibidas.")
+        raise ValueError("El total informado por Jobvite supera las vacantes received.")
     return jobs
 
 
@@ -67,40 +67,40 @@ def coverage(job, key, stored):
         live = values[code]
         n, old = stored.get((key, code), (0, None))
         if n > 1 or len(live) > 1:
-            status = "Conflicto"
+            status = "Conflict"
         elif not live:
-            status = "Solo BD" if n else "Ausente"
+            status = "Database only" if n else "Missing"
         elif not n:
-            status = "Solo API"
+            status = "API only"
         elif old is None:
-            status = "Ambas sin comparar"
+            status = "Both, unverified"
         else:
-            status = "Coincide" if old in live else "Difiere"
+            status = "Match" if old in live else "Mismatch"
         result[label] = status
-    result["Website category"] = "Solo API" if filled(job.get("category")) else "Ausente"
+    result["Website category"] = "API only" if filled(job.get("category")) else "Missing"
     return result
 
 
 def requirements(job, fields, rules):
     if not rules or not norm(job.get("department")):
-        return "Sin evaluar", ""
+        return "Not assessed", ""
     special = norm(job["department"]) == norm(rules["department"])
     required = rules["required"] + rules["when_match" if special else "otherwise"]
     constants = rules["constants"] if special else {}
     pending = []
     for field in required:
-        status = fields.get(field, "Ausente")
-        if status in ("Conflicto", "Difiere"):
+        status = fields.get(field, "Missing")
+        if status in ("Conflict", "Mismatch"):
             pending.append(field)
         elif field in constants:
-            if status != "Ausente":
+            if status != "Missing":
                 pending.append(field)
-        elif status not in ("Coincide", "Solo API"):
+        elif status not in ("Match", "API only"):
             pending.append(field)
     for field in ("title", "workflow", "requisitionId"):
         if not filled(job.get(field)):
             pending.append(field)
-    return ("Revisar" if pending else "Cobertura preliminar"), ", ".join(pending)
+    return ("Review" if pending else "Preliminary coverage"), ", ".join(pending)
 
 
 def build(jobs, snapshot, rules, day):
@@ -114,13 +114,13 @@ def build(jobs, snapshot, rules, day):
         by_job[key][decision] += n
         totals[decision] += n
         groups[(eid, name, group)][band] += n
-    summary = [["Fecha de corte UTC", str(day)], ["Límite exclusivo", str(cutoff(day))],
-               ["Última escritura BD en el cruce", last or "Sin datos"],
-               ["Vacantes abiertas API", len(jobs)], ["Con postulaciones en BD", len(counts)],
-               ["Sin postulaciones en BD", len(jobs) - len(counts)],
-               ["Postulaciones", sum(totals.values())], ["Candidatos únicos con ID", people],
-               ["Postulaciones sin ID de candidato", sum(v[3] for v in counts.values())],
-               ["Postulaciones sin correo", sum(v[4] for v in counts.values())]]
+    summary = [["As of (UTC)", str(day)], ["Exclusive cutoff", str(cutoff(day))],
+               ["Latest matched database update", last or "No data"],
+               ["Open requisitions", len(jobs)], ["With recorded applications", len(counts)],
+               ["Without recorded applications", len(jobs) - len(counts)],
+               ["Applications", sum(totals.values())], ["Unique candidates", people],
+               ["Missing candidate ID", sum(v[3] for v in counts.values())],
+               ["Missing email", sum(v[4] for v in counts.values())]]
     summary.extend([label, totals[label]] for label in DECISIONS)
     vacancies, details, workflows = [], [], []
     coverage_totals = Counter()
@@ -136,20 +136,20 @@ def build(jobs, snapshot, rules, day):
                           updated, verdict, pending])
         details.extend([job.get("requisitionId"), key, label, status] for label, status in fields.items())
     for (eid, name, group), bands in groups.items():
-        workflows.append([eid, name, group or "Sin clasificar", sum(bands.values()),
+        workflows.append([eid, name, group or "Unclassified", sum(bands.values()),
                           bands["recent"], bands["old"], bands["missing"], bands["future"]])
-    summary += [["Pares vacante-campo solo en BD", coverage_totals["Solo BD"]],
-                ["Pares con conflicto o diferencia", coverage_totals["Conflicto"] + coverage_totals["Difiere"]],
-                ["Vacantes con cobertura preliminar", sum(v[-2] == "Cobertura preliminar" for v in vacancies)],
-                ["Reglas locales", "Cargadas" if rules else "Sin configurar"]]
+    summary += [["Database-only field observations", coverage_totals["Database only"]],
+                ["Field conflicts or mismatches", coverage_totals["Conflict"] + coverage_totals["Mismatch"]],
+                ["Preliminary coverage count", sum(v[-2] == "Preliminary coverage" for v in vacancies)],
+                ["Local rules", "Loaded" if rules else "Not configured"]]
     return {
-        "Resumen": [["Indicador", "Resultado"], *summary],
-        "Vacantes": [["Requisición", "Job eId", "Departamento", "Workflow", "Postulaciones",
-                      "Candidatos", *DECISIONS, "Sin ID candidato", "Sin correo", "Último cambio UTC",
-                      "Campos", "Por revisar"], *vacancies],
-        "Estados": [["Estado eId", "Etapa", "Clasificación", "Total", "Recientes", "Anteriores",
-                     "Sin fecha", "Fecha futura"], *workflows],
-        "Campos": [["Requisición", "Job eId", "Campo", "Resultado"], *details],
+        "Summary": [["Metric", "Result"], *summary],
+        "Open jobs": [["Req ID", "Job eId", "Department", "Workflow", "Applications",
+                      "Candidates", *DECISIONS, "Missing candidate ID", "Missing email", "Latest update UTC",
+                      "Fields", "Pending fields"], *vacancies],
+        "Stages": [["Stage ID", "Stage", "Classification", "Total", "Recent", "Older",
+                     "No date", "Future date"], *workflows],
+        "Fields": [["Req ID", "Job eId", "Field", "Result"], *details],
     }
 
 
@@ -181,8 +181,8 @@ def main():
         jobs = load_jobs(cfg)
         snapshot = read(ref, list(jobs), args.as_of, cutoff(args.as_of), list(LABELS))
     sheets = build(jobs, snapshot, rules, args.as_of)
-    path = export(sheets, args.demo)
-    for label, value in sheets["Resumen"][1:]:
+    path = export(sheets, args.demo, rules=rules, titles={k: j.get("title") for k,j in jobs.items()})
+    for label, value in sheets["Summary"][1:]:
         print(label, "|", value)
     print("Excel:", path)
 

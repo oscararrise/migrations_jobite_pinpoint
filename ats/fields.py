@@ -92,18 +92,18 @@ class Coverage:
             self.required[(scope, field)][status] += 1
 
     def show(self, total):
-        print("Departamentos:", json.dumps(self.groups, ensure_ascii=False))
-        print("Código | con valor | vacío | ausente")
+        print("Departments:", json.dumps(self.groups, ensure_ascii=False))
+        print("Code | populated | blank | absent")
         for code, counts in sorted(self.catalog.items()):
             print(json.dumps(code, ensure_ascii=False), counts["filled"],
                   counts["present"] - counts["filled"], total - counts["present"], sep=" | ")
-        print("Estructuras no reconocidas:", self.invalid)
+        print("Unrecognized structures:", self.invalid)
         if self.rules:
-            print("Coincidencias preliminares. Grupo principal:", self.rules["department"])
+            print("Preliminary matches. Primary department:", self.rules["department"])
             for (scope, field), counts in sorted(self.required.items()):
                 print(scope, field, dict(counts))
         else:
-            print("Sin private/rules.local.json. Solo se evaluó el catálogo de origen.")
+            print("No local rules. Source coverage only.")
 
 
 def main():
@@ -114,10 +114,10 @@ def main():
     coverage = Coverage(json.loads(rules.read_text(encoding="utf-8-sig")) if rules.exists() else None,
                         json.loads(mapping.read_text(encoding="utf-8-sig")) if mapping.exists() else [])
     if not mapping.exists():
-        print("Sin private/mapping.json. No se aplicaron equivalencias de campos.")
+        print("No mapping file. Field aliases were not applied.")
     stats, _, _ = inventory(lambda start: page(cfg, start), on_job=coverage.add)
     if stats["received"] != stats["open"]:
-        print("Revisar duplicados, estados o IDs ausentes. Se cuentan solo Open únicas.")
+        print("Check duplicates, statuses and missing IDs. Only unique open jobs are counted.")
     coverage.show(stats["open"])
 
 

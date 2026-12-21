@@ -172,7 +172,7 @@ It never calls Pinpoint. A job without matching applications stays in the report
 
 ### Interpretation
 
-- Output tabs are Resumen, Vacantes, Estados, Campos and Guía. Candidate IDs,
+- The English report includes Overview, Open jobs, Rules, Field rules, Field checks, Stages and Summary. Candidate IDs,
   contact details, raw payloads and custom field values are excluded from Excel.
 - If private/rules.local.json is absent, scope is unevaluated. Use the existing
   rules format in examples/rules.json. Only approved source state IDs mapped to
@@ -188,3 +188,38 @@ It never calls Pinpoint. A job without matching applications stays in the report
 - This analysis cannot establish that the database holds all applications.
   Reconcile source counts before migrating. The details table is deliberately
   excluded because it can have multiple rows per requisition.
+
+## English review and pilot
+
+The Open jobs tab ranks requisitions by unique candidates. Job titles and
+per-job stage decisions come from a fresh run. The Rules, Field rules and
+Field checks tabs distinguish required fields, defaults, inapplicable fields
+and evidence needing confirmation. Counts are provisional until TA approves
+the stage IDs in private/rules.local.json.
+
+For the optional pilot, set PINPOINT_SUBDOMAIN and PINPOINT_API_KEY in .env
+alongside the existing Jobvite and REF_* settings. Keep secrets out of Git.
+Use three numeric source requisition numbers. Example with dummy identifiers:
+
+```powershell
+python -m ats.pilot 101 102 103
+python -m ats.pilot 101 102 103 --apply-drafts your-subdomain
+```
+
+The first command is read-only. Check the tenant-specific catalog under
+private/pilot-<subdomain>/catalog.json. The second prompts for exact workflow
+and structure link IDs, then asks for the destination hostname. Verify the
+department and location before proceeding. Check the tenant's webhook and
+automation settings before any production test.
+
+The pilot selects the earliest dated application per distinct candidate within
+each job, sorted by sent_date and application_eid. Only ordinal positions leave
+PostgreSQL. This is a technical insertion test independent of eligibility rules.
+All jobs have test titles, all applicants have fictional names and .invalid
+addresses. No source names, attachments, answers or real contact data are sent.
+Pinpoint assigns the initial stage. The pilot requests notification suppression
+on application creation. Other automations may still run. It never publishes,
+updates or deletes jobs. A rejected request or unexpected response stops the run.
+Keep the local SQLite ledger and use one machine. Do not retry an uncertain
+write until it has been reconciled in Pinpoint. This ledger cannot coordinate
+different computers. Remove test records manually after review.
