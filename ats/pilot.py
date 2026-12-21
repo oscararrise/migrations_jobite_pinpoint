@@ -55,12 +55,17 @@ class Client:
 
     def rows(self, route, **params):
         seen = set()
-        for number in range(1, 101):
-            query = urlencode({**params, "page[number]": number, "page[size]": 100})
+        size = 1000 if route in ("structure_links", "departments") else 100
+        limit = 5 if route in ("structure_links", "departments") else 100
+        for number in range(1, limit + 1):
+            query = urlencode({**params, "page[number]": number, "page[size]": size})
             body = self.request(route + "?" + query)
             rows = body["data"]
             if not isinstance(rows, list):
                 raise Stop("Expected list response.")
+            print(f"{route} | page {number} | {len(rows)} records", flush=True)
+            if not rows:
+                return
             for row in rows:
                 key = str(row["id"])
                 if key in seen:
@@ -68,7 +73,7 @@ class Client:
                 seen.add(key)
                 yield row
             links = body.get("links") or {}
-            if not links.get("next") and len(rows) < 100:
+            if not links.get("next") and ("next" in links or len(rows) < size):
                 return
         raise Stop("Catalog exceeded the page limit.")
 
@@ -96,26 +101,52 @@ def first_three(cfg, ids):
             """, (ids,)).fetchall()
 
 
-def catalog(client, directory):
+def catalog(client, directory, source_jobs):
     workflows = {str(r["id"]): r["attributes"]["name"] for r in client.rows("hiring_workflows")}
-    links = {}
-    for row in client.rows("structure_links", **{"extra_fields[structure_links]": "names"}):
-        names = row["attributes"].get("names") or []
-        if names:
-            links[str(row["id"])] = " / ".join(map(str, names))
-    if not workflows or not links:
-        raise Stop("No usable workflows or named structure links. Verify access.")
+    departments = {str(r["id"]): r["attributes"]["name"] for r in client.rows("departments")}
     path = directory / "catalog.json"
-    path.write_text(json.dumps(dict(workflows=workflows, structure_links=links),
-                               indent=2, ensure_ascii=False), encoding="utf-8")
+    by_department = {}
+    available = dict(workflows=workflows, departments=departments, structure_links=by_department)
+    path.write_text(json.dumps(available, indent=2, ensure_ascii=False), encoding="utf-8")
     print("Available IDs:", path)
-    return workflows, links
+    if not workflows:
+        raise Stop("No hiring workflows available.")
+    for name in sorted({norm(job.get("department")) for job in source_jobs}):
+        matches = [k for k, v in departments.items() if name and norm(v) == name]
+        if len(matches) != 1:
+            raise Stop(f"Department '{name}' has {len(matches)} exact matches. Check catalog.json.")
+        dept_id = matches[0]
+        print("Loading structures for", departments[dept_id], "| ID", dept_id)
+        links = {}
+        params = {"extra_fields[structure_links]": "names", "filter[department_id]": dept_id}
+        for row in client.rows("structure_links", **params):
+            attrs = row["attributes"]
+            names = attrs.get("names") or []
+            if not isinstance(names, list) or not names:
+                raise Stop("Missing structure names. Check extra_fields access.")
+            returned = attrs.get("department_id")
+            if returned is None:
+                relationship = row.get("relationships", {}).get("department", {}).get("data") or {}
+                returned = relationship.get("id")
+            if (returned is not None and str(returned) != dept_id) or (
+                    returned is None and name not in {norm(v) for v in names}):
+                raise Stop("Unexpected department in structure response. Stopped before writing.")
+            links[str(row["id"])] = " / ".join(map(str, names))
+        if not links:
+            raise Stop(f"No structure links for {name}. Check the department mapping.")
+        by_department[name] = links
+    path.write_text(json.dumps(available, indent=2, ensure_ascii=False), encoding="utf-8")
+    return workflows, by_department
 
 
 def select_id(options, hint, label, apply):
     matches = [k for k, v in options.items() if norm(v) == norm(hint)]
     if not apply:
-        print(label, "source:", hint, "| matching IDs:", matches[:10])
+        print(label, "source:", hint, "| available:", len(options))
+        if label == "structure link":
+            matches = sorted(options, key=lambda k: not (norm(hint) and norm(hint) in norm(options[k])))
+        for key in (matches or list(options))[:5]:
+            print("  ", key, options[key])
         return None
     print(label, "source:", hint)
     if len(matches) == 1:
@@ -205,7 +236,7 @@ def main():
     ref = connection_settings(cfg)
     directory = ROOT / "private" / ("pilot-" + client.tenant)
     directory.mkdir(parents=True, exist_ok=True)
-    workflows, links = catalog(client, directory)
+    print("1/3 Checking open Jobvite requisitions", flush=True)
     jobs = load_jobs(cfg)
     source = {}
     for req in args.req:
@@ -213,21 +244,27 @@ def main():
         if len(found) != 1:
             raise Stop("Expected exactly one open job for " + req)
         source[req] = found[0]
+    print("2/3 Checking distinct candidates in PostgreSQL (read only)", flush=True)
     slots = set(first_three(ref, list(source.values())))
+    for req, key in source.items():
+        print(f"Req {req} | distinct candidates selected: {sum(k == key for k, _ in slots)}/3")
     if slots != {(key, slot) for key in source.values() for slot in (1, 2, 3)}:
         raise Stop("Not enough distinct dated candidates for all three jobs.")
+    print("3/3 Loading Pinpoint workflows and department structures", flush=True)
+    workflows, grouped = catalog(client, directory, [jobs[k] for k in source.values()])
     plan = []
     for req, key in source.items():
         job = jobs[key]
         print("Req", req, "| 3 distinct candidate slots | location:", job.get("location"))
         wf = select_id(workflows, job.get("workflow"), "workflow", apply)
-        link = select_id(links, job.get("department"), "structure link", apply)
+        links = grouped[norm(job.get("department"))]
+        link = select_id(links, job.get("location"), "structure link", apply)
         plan.append((req, wf, link))
     if not apply:
         print("Read-only check complete. No Pinpoint records created.")
         return
     for req, wf, link in plan:
-        print(req, workflows[wf], links[link])
+        print(req, workflows[wf], grouped[norm(jobs[source[req]].get("department"))][link])
     print("Up to 3 drafts and 9 fictional applications. External automations may still run.")
     if input("Type the destination hostname to submit: ").strip() != client.host:
         raise Stop("Cancelled.")

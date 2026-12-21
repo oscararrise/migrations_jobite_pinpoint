@@ -73,3 +73,47 @@ class PilotTest(unittest.TestCase):
     def test_invalid_host(self, output):
         with self.assertRaises(Stop):
             Client("example.test", "abc")
+
+
+@patch("builtins.print")
+class CatalogTest(unittest.TestCase):
+    def test_scoped_catalog(self, output):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from ats.pilot import catalog
+        client = Client("test", "fake")
+        client.request = Mock(side_effect=[
+            {"data": [{"id": "1", "attributes": {"name": "Workflow"}}]},
+            {"data": [{"id": "2", "attributes": {"name": "Demo"}},
+                      {"id": "3", "attributes": {"name": "Other"}}]},
+            {"data": [{"id": "7", "attributes": {"names": ["Demo", "Office"]}}]}])
+        with TemporaryDirectory() as tmp:
+            _, grouped = catalog(client, Path(tmp), [{"department": "Demo"}]*3)
+        self.assertEqual(grouped, {"demo": {"7": "Demo / Office"}})
+        self.assertEqual(client.request.call_count, 3)
+        path = client.request.call_args.args[0]
+        self.assertIn("filter%5Bdepartment_id%5D=2", path)
+        self.assertIn("page%5Bsize%5D=1000", path)
+
+    def test_unmatched_department_never_downloads_everything(self, output):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from ats.pilot import catalog
+        client = Client("test", "fake")
+        client.request = Mock(return_value={"data": [{"id":"1","attributes":{"name":"Demo"}}]})
+        with TemporaryDirectory() as tmp, self.assertRaises(Stop):
+            catalog(client, Path(tmp), [{"department":"Missing"}])
+        self.assertEqual(client.request.call_count, 2)
+
+    def test_ends_on_empty_page(self, output):
+        client = Client("test", "fake")
+        client.request = Mock(return_value={"data": [], "links":{"next":"bad"}})
+        self.assertEqual(list(client.rows("departments")), [])
+        self.assertEqual(client.request.call_count, 1)
+
+    def test_follow_next_and_stop(self, output):
+        client = Client("test", "fake")
+        client.request = Mock(side_effect=[{"data":[{"id":"1"}],"links":{"next":"next"}},
+                                           {"data":[{"id":"2"}],"links":{"next":None}}])
+        self.assertEqual(len(list(client.rows("departments"))), 2)
+        self.assertEqual(client.request.call_count, 2)
