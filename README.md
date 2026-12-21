@@ -61,7 +61,7 @@ are placeholders until the source client is implemented.
 For an optional SSH tunnel set SSH_HOST, SSH_USER, SSH_KEY_PATH (or use an agent)
 and check the ports. Fill DB_NAME, DB_USER and DB_PASSWORD for a read-only role.
 DB_PORT is the local loopback port. SSH_DB_PORT is the remote database port.
-Close any previous manual tunnel first. To use an existing tunnel explicitly,
+If DB_PORT is unavailable, the automatic SSH check uses a temporary loopback port without changing .env or stopping other processes. To use an existing tunnel explicitly,
 run `python -m ats.db check --direct` inside the activated environment.
 The check lists table names and column counts only.
 

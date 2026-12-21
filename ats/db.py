@@ -68,15 +68,16 @@ def ssh_args(cfg):
 
 @contextmanager
 def connected(cfg):
-    args = ssh_args(cfg)
     address = ("127.0.0.1", port(cfg["DB_PORT"]))
     with socket.socket() as test:
         try:
             test.bind(address)
         except OSError:
-            raise ValueError("DB_PORT ocupado o no disponible. Cierra el túnel anterior "
-                             "o cambia DB_PORT en .env.") from None
-    print("Abriendo túnel SSH...", flush=True)
+            test.bind(("127.0.0.1", 0))
+            print(f"Puerto local {address[1]} no disponible. Usando un puerto temporal.")
+        address = test.getsockname()
+    args = ssh_args({**cfg, "DB_PORT": str(address[1])})
+    print(f"Abriendo túnel SSH en 127.0.0.1:{address[1]}...", flush=True)
     proc = subprocess.Popen(args)
     try:
         deadline = time.monotonic() + 45
@@ -90,7 +91,7 @@ def connected(cfg):
                     break
             except OSError:
                 time.sleep(0.15)
-        yield
+        yield address[1]
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -99,6 +100,31 @@ def connected(cfg):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+
+
+def diagnosis(error):
+    # libpq often supplies no SQLSTATE during login. Never echo connection details.
+    msg = str(error).casefold()
+    code = error.sqlstate
+    if "pg_hba.conf" in msg:
+        return "Acceso rechazado por pg_hba.conf. Verifica servidor, usuario y base."
+    if code == "3D000" or ("database " in msg and "does not exist" in msg):
+        return "La base no existe en este servidor. Revisa DB_NAME y SSH_HOST."
+    if code == "28P01" or "password authentication failed" in msg or "contraseña" in msg:
+        return "Autenticación rechazada. Verifica DB_USER y DB_PASSWORD para esta VM."
+    if code == "28000" or ("role " in msg and "does not exist" in msg):
+        return "Acceso rechazado. Verifica el rol DB_USER y su acceso al servidor."
+    if code == "42501" or "permission denied" in msg:
+        return "Permisos insuficientes para la base o el esquema."
+    if "timeout" in msg or "timed out" in msg:
+        return "Tiempo agotado. Comprueba el servicio y el destino del túnel."
+    if "refused" in msg:
+        return "Conexión rechazada. Verifica el puerto y si PostgreSQL está activo."
+    if any(x in msg for x in ("closed", "reset", "eof", "lost connection")):
+        return "Conexión interrumpida. Revisa el mensaje SSH, SSH_DB_HOST y SSH_DB_PORT."
+    if "ssl" in msg or "certificate" in msg:
+        return "Error TLS. Revisa la configuración de certificados del servidor."
+    return "No se pudo determinar la causa. Confirma la VM y el servicio PostgreSQL."
 
 
 def main():
@@ -115,11 +141,13 @@ def main():
 
     try:
         use_ssh = cfg.get("SSH_HOST") and not args.direct
-        with connected(cfg) if use_ssh else nullcontext():
+        connection = connected(cfg) if use_ssh else nullcontext(cfg["DB_PORT"])
+        with connection as local_port:
+            db["local_port"] = local_port
             tables = check(db, cfg["DB_PASSWORD"])
     except psycopg.Error as error:
         print("Falló PostgreSQL.", error.sqlstate or type(error).__name__,
-              "Revisa túnel, puerto, base de datos, usuario y permisos.")
+              diagnosis(error))
         return 1
     print("PostgreSQL OK | Solo lectura | Tablas y vistas visibles:", len(tables))
     for name, count in tables:
