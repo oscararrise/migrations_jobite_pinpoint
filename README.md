@@ -2,7 +2,15 @@
 
 Python 3.11+ • local configuration • offline preflight and optional read-only probe.
 
-Run from the repository root in PowerShell (replace py with python3 on Linux).
+## Quick database check
+
+Run `python check.py` from the repository root. This sets up .venv if missing,
+installs missing dependencies and creates the private .env only if absent.
+Complete the fields in the printed file and repeat the same command.
+An existing .env is preserved. With SSH_HOST set, the check opens SSH and
+closes it on completion or error. Leave SSH_HOST blank for local PostgreSQL.
+
+## Offline tests and demo
 
 ```powershell
 python -m pip install -r requirements.txt
@@ -50,12 +58,11 @@ Set PINPOINT_SUBDOMAIN and PINPOINT_API_KEY for the probe. Jobvite keys
 are placeholders until the source client is implemented.
 
 For an optional SSH tunnel set SSH_HOST, SSH_USER, SSH_KEY_PATH (or use an agent)
-and check the ports. Run `python -m ats.db tunnel` and keep that terminal open.
-In a second terminal with the virtual environment active run `python -m ats.db check`
-after filling in DB_NAME, DB_USER and DB_PASSWORD for a read-only role.
-DB_PORT is the loopback port shared by both commands. For local PostgreSQL
-skip the tunnel and set DB_PORT to the actual local port. The check lists table
-names and column counts only. The tunnel requires a reachable SSH server and DB.
+and check the ports. Fill DB_NAME, DB_USER and DB_PASSWORD for a read-only role.
+DB_PORT is the local loopback port. SSH_DB_PORT is the remote database port.
+Close any previous manual tunnel first. To use an existing tunnel explicitly,
+run `python -m ats.db check --direct` inside the activated environment.
+The check lists table names and column counts only.
 
 GET requests check the first page of jobs, custom fields and hiring workflows
 with stages. The output shows status and page counts only. This is not a full

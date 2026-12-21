@@ -1,5 +1,9 @@
 """Local Postgres inspection with an optional OpenSSH tunnel."""
 import argparse
+from contextlib import contextmanager, nullcontext
+import socket
+import time
+
 from .config import settings
 import re
 import subprocess
@@ -51,25 +55,68 @@ def check(db, password):
             return cur.fetchall()
 
 
+def ssh_args(cfg):
+    required = ("SSH_HOST", "SSH_PORT", "SSH_USER", "SSH_DB_HOST", "SSH_DB_PORT", "DB_PORT")
+    missing = [k for k in required if not cfg.get(k)]
+    if missing:
+        raise ValueError("Completa en .env: " + ", ".join(missing))
+    ssh = dict(host=cfg["SSH_HOST"], port=cfg["SSH_PORT"], user=cfg["SSH_USER"],
+               key=cfg.get("SSH_KEY_PATH"), target_host=cfg["SSH_DB_HOST"],
+               target_port=cfg["SSH_DB_PORT"])
+    return tunnel(ssh, cfg["DB_PORT"])
+
+
+@contextmanager
+def connected(cfg):
+    args = ssh_args(cfg)
+    address = ("127.0.0.1", port(cfg["DB_PORT"]))
+    with socket.socket() as test:
+        try:
+            test.bind(address)
+        except OSError:
+            raise ValueError("DB_PORT ocupado o no disponible. Cierra el túnel anterior "
+                             "o cambia DB_PORT en .env.") from None
+    print("Abriendo túnel SSH...", flush=True)
+    proc = subprocess.Popen(args)
+    try:
+        deadline = time.monotonic() + 45
+        while True:
+            if proc.poll() is not None:
+                raise ValueError("SSH terminó antes de conectar. Revisa el mensaje de SSH.")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Tiempo de espera agotado al abrir SSH.")
+            try:
+                with socket.create_connection(address, timeout=0.25):
+                    break
+            except OSError:
+                time.sleep(0.15)
+        yield
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["tunnel", "check"])
-    action = parser.parse_args().action
-    if action == "tunnel":
-        cfg = settings("SSH_HOST", "SSH_PORT", "SSH_USER", "SSH_DB_HOST", "SSH_DB_PORT", "DB_PORT")
-        ssh = dict(host=cfg["SSH_HOST"], port=cfg["SSH_PORT"], user=cfg["SSH_USER"],
-                   key=cfg.get("SSH_KEY_PATH"), target_host=cfg["SSH_DB_HOST"],
-                   target_port=cfg["SSH_DB_PORT"])
-        args = tunnel(ssh, cfg["DB_PORT"])
-        print("Abriendo túnel SSH. Deja esta terminal abierta. Ctrl+C para salir.", flush=True)
-        return subprocess.run(args).returncode
+    parser.add_argument("action", choices=["tunnel", "check"], default="check", nargs="?")
+    parser.add_argument("--direct", action="store_true", help="Usar conexión local existente")
+    args = parser.parse_args()
+    if args.action == "tunnel":
+        return subprocess.run(ssh_args(settings())).returncode
     cfg = settings("DB_PORT", "DB_NAME", "DB_USER", "DB_SCHEMA", "DB_PASSWORD")
     db = dict(local_port=cfg["DB_PORT"], database=cfg["DB_NAME"],
               user=cfg["DB_USER"], schema=cfg["DB_SCHEMA"])
     import psycopg
 
     try:
-        tables = check(db, cfg["DB_PASSWORD"])
+        use_ssh = cfg.get("SSH_HOST") and not args.direct
+        with connected(cfg) if use_ssh else nullcontext():
+            tables = check(db, cfg["DB_PASSWORD"])
     except psycopg.Error as error:
         print("Falló PostgreSQL.", error.sqlstate or type(error).__name__,
               "Revisa túnel, puerto, base de datos, usuario y permisos.")
