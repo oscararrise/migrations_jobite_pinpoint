@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import sqlite3
+from collections import Counter
 from contextlib import nullcontext
 import psycopg
 from .pilot import Client, Stop, catalog
@@ -47,7 +48,7 @@ def main():
         with psycopg.connect(host="127.0.0.1", port=port, dbname=ref["DB_NAME"], user=ref["DB_USER"], password=ref["DB_PASSWORD"], options="-c default_transaction_read_only=on -c statement_timeout=60000") as db:
             rows = db.execute("""
                 SELECT DISTINCT ON (job_eid,candidate_eid) job_eid, candidate_eid,
-                application_eid, first_name,last_name,email,mobile,workflow_state,raw_payload
+                application_eid, first_name,last_name,email,mobile,workflow_state,raw_payload - 'application'
                 FROM public.jobvite_applications
                 WHERE job_eid=ANY(%s) AND candidate_eid IS NOT NULL AND candidate_eid <> ''
                 AND sent_date <= now() AND lower(workflow_state)='new'
@@ -55,11 +56,16 @@ def main():
                 ORDER BY job_eid,candidate_eid,sent_date,application_eid
             """, (list(jobs),)).fetchall()
     grouped = {}
+    reasons = Counter()
+    print("Recent New distinct application rows:", len(rows))
     for key,cid,aid,first,last,email,phone,state,raw in rows:
         raw = raw or {}
         attrs = dict(first_name=first,last_name=last,email=email,address1=raw.get("address"),town=raw.get("city"),country=raw.get("countryName") or raw.get("country"),postcode=raw.get("postalCode"),skip_notifications_on_create=True)
-        if not all(str(attrs[k] or "").strip() for k in ("first_name","last_name","email","address1","town","country","postcode")):
+        if not all(str(attrs[k] or "").strip() for k in ("first_name","last_name","email","address1","town","country")):
+            reasons["candidate missing required fields"] += 1
             continue
+        if not attrs["postcode"]:
+            attrs.pop("postcode")
         if raw.get("address2"):
             attrs["address2"]=raw["address2"]
         if phone and len(str(raw.get("countryCode") or ""))==2:
@@ -68,31 +74,50 @@ def main():
     wfbody = client.request("hiring_workflows?include=stages")
     stages = {str(x["id"]):x["attributes"] for x in wfbody.get("included",[]) if x["type"]=="stages"}
     workflows = wfbody["data"]
+    print("Jobs with three complete candidates:", sum(len(v)>=3 for v in grouped.values()))
     plan=[]
+    cache={}
+    workflow_map={"general support":"support","global support":"support","presenter / shuffler - video first":"game presenter / shuffler","presenter / shuffler":"game presenter / shuffler"}
     for key,job in jobs.items():
         if len(grouped.get(key,[]))<3:
+            reasons["fewer than three complete candidates"] += 1
             continue
         title=job.get("title")
         desc=job.get("description")
-        employment={"full time":"full_time","part time":"part_time"}.get(norm(job.get("jobType")))
+        employment={"permanent":"full_time","full time":"full_time","part time":"part_time"}.get(norm(job.get("jobType")))
         if not title or not desc or not employment:
+            reasons["missing title, description or employment mapping"] += 1
             continue
-        matches=[w for w in workflows if norm(w["attributes"]["name"])==norm(job.get("workflow"))]
+        matches=[w for w in workflows if norm(w["attributes"]["name"])==workflow_map.get(norm(job.get("workflow")),norm(job.get("workflow")))]
         if len(matches)!=1:
+            reasons["workflow mismatch"] += 1
             continue
         wf=matches[0]
         if not any(norm(stages.get(str(x["id"]),{}).get("name"))=="new" for x in wf["relationships"]["stages"]["data"]):
             continue
-        _,links=catalog(client,folder,[job])
+        dept=norm(job.get("department"))
+        if dept not in cache:
+            try:
+                _,links=catalog(client,folder,[job])
+                cache[dept]=links[dept]
+            except Stop:
+                reasons["department catalog unavailable"] += 1
+                continue
         loc=norm(job.get("location"))
-        options=[i for i,v in links[norm(job.get("department"))].items() if loc and loc in [norm(part) for part in v.split(" / ")]]
+        city=norm(job.get("locationCity"))
+        country=norm(job.get("locationCountry"))
+        options=[i for i,v in cache[dept].items() if loc and loc in [norm(part) for part in v.split(" / ")]]
+        if not options and city and country:
+            options=[i for i,v in cache[dept].items() if any(norm(part) in {country+" - "+city,city+" - "+country,country+", "+city,city+", "+country} for part in v.split(" / "))]
         if len(options)!=1:
+            reasons["location missing or ambiguous"] += 1
             continue
         req=str(job["requisitionId"])
         body={"data":{"type":"jobs","attributes":{"title":"TEST - MIGRATION - "+title,"status":"open","visibility":"private_job","description":desc,"employment_type":employment,"external_key_responsibilities_header":"Key responsibilities","key_responsibilities":job.get("keyResponsibilities") or desc,"selected_hiring_workflow_id":str(wf["id"]),"ask_for_address":True},"relationships":{"structure_link":rel("structure_links",options[0])}}}
         plan.append((req,body,grouped[key][:3]))
         if len(plan)==3:
             break
+    print("Preflight exclusions:", dict(reasons))
     if len(plan)!=3:
         raise Stop("Preflight: fewer than three jobs with complete data and exact mappings. No writes.")
     for req,body,apps in plan:
