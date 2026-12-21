@@ -118,3 +118,13 @@ vacancies without applicants. It prints aggregate counts only. No local
 records are saved. Compare with the Open filter in the Jobvite UI for the
 same access scope and time. A live feed can change while paging.
 Missing customField counts empty containers, not individual required fields.
+
+## Job field coverage
+
+Run `python -m ats.fields` for aggregate coverage of custom fields on unique open
+jobs. The command displays internal department labels and field codes only,
+never individual job records. Optional private/rules.local.json enables grouped
+checks with constants. Optional private/mapping.json adds proposed aliases.
+Found means a nonblank source value, not a validated destination option.
+Unresolved fields may require another source. Missing departments are listed
+separately. No candidates, database, or Pinpoint calls are involved.

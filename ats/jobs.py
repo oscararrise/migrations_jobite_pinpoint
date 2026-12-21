@@ -24,7 +24,7 @@ def page(cfg, start):
         conn.close()
 
 
-def inventory(fetch, pause=time.sleep, size=SIZE):
+def inventory(fetch, pause=time.sleep, size=SIZE, on_job=None):
     seen = set()
     totals = []
     stats = Counter()
@@ -54,6 +54,8 @@ def inventory(fetch, pause=time.sleep, size=SIZE):
                 stats["duplicates"] += 1
                 continue
             seen.add(key)
+            if on_job is not None:
+                on_job(job)
             for field in ("requisitionId", "department", "workflow", "customField"):
                 value = job.get(field)
                 if not value or not str(value).strip():
