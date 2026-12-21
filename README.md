@@ -49,9 +49,10 @@ means eligible for further checks, never authorization to publish.
 python -m ats.probe
 ```
 
-On Windows open the file created by ats.config with
-`code "$env:LOCALAPPDATA\migrations_jobite_pinpoint\.env"`.
-On Linux it defaults to ~/.config/migrations_jobite_pinpoint/.env.
+The active file is `.env` next to `check.py`. Open it with `code .env`.
+Run `python -m ats.config --move` once to move a previous user-level file
+into the project. An existing project file always wins and both files are
+preserved in that case. Git ignores .env but cloud sync may still copy it.
 Running setup again preserves existing values. Only the template belongs in Git.
 Only this file is read. Use single quotes around values containing spaces or #.
 Set PINPOINT_SUBDOMAIN and PINPOINT_API_KEY for the probe. Jobvite keys
