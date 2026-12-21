@@ -62,14 +62,12 @@ def main():
     for key,cid,aid,first,last,email,phone,state,raw in rows:
         raw = raw or {}
         attrs = dict(first_name=first,last_name=last,email="migration-"+hashlib.sha256(str(aid).encode()).hexdigest()[:20]+"@example.invalid",address1=raw.get("address"),town=raw.get("city"),country=raw.get("countryName") or raw.get("country"),postcode=raw.get("postalCode"),skip_notifications_on_create=True)
-        if not all(str(attrs[k] or "").strip() for k in ("first_name","last_name","email","address1","town","country")):
-            reasons["candidate missing required fields"] += 1
+        if not all(str(attrs[k] or "").strip() for k in ("first_name","last_name","email")):
+            reasons["candidate missing name"] += 1
             continue
-        if not attrs["postcode"]:
-            attrs.pop("postcode")
-        if raw.get("address2"):
-            attrs["address2"]=raw["address2"]
-        # Do not transfer real phone numbers in the pilot.
+        # Synthetic contact/address data for isolated API testing.
+        attrs.update(address1="TEST MIGRATION",town="Sliema",country="Malta",postcode="SLM 1000")
+        # No real phone or secondary address.
         grouped.setdefault(key,[]).append((aid,attrs))
     wfbody = client.request("hiring_workflows?include=stages")
     stages = {str(x["id"]):x["attributes"] for x in wfbody.get("included",[]) if x["type"]=="stages"}
@@ -78,7 +76,7 @@ def main():
     plan=[]
     cache={}
     workflow_map={"general support":"support","global support":"support","presenter / shuffler - video first":"game presenter / shuffler","presenter / shuffler":"game presenter / shuffler"}
-    for key,job in jobs.items():
+    for key,job in sorted(jobs.items(), key=lambda item: (str(item[1].get("requisitionId"))!="7694", str(item[1].get("requisitionId")))):
         if len(grouped.get(key,[]))<3:
             reasons["fewer than three complete candidates"] += 1
             continue
@@ -90,28 +88,22 @@ def main():
             continue
         matches=[w for w in workflows if norm(w["attributes"]["name"])==workflow_map.get(norm(job.get("workflow")),norm(job.get("workflow")))]
         if len(matches)!=1:
+            matches=[w for w in workflows if str(w["id"])=="24507"]
+        if len(matches)!=1:
             reasons["workflow mismatch"] += 1
             continue
         wf=matches[0]
         if not any(norm(stages.get(str(x["id"]),{}).get("name"))=="new" for x in wf["relationships"]["stages"]["data"]):
             continue
-        dept=norm(job.get("department"))
-        if dept not in cache:
-            try:
-                _,links=catalog(client,folder,[job])
-                cache[dept]=links[dept]
-            except Stop:
-                reasons["department catalog unavailable"] += 1
-                continue
-        loc=norm(job.get("location"))
-        city=norm(job.get("locationCity"))
-        country=norm(job.get("locationCountry"))
-        options=[i for i,v in cache[dept].items() if loc and loc in [norm(part) for part in v.split(" / ")]]
-        if not options and city and country:
-            options=[i for i,v in cache[dept].items() if any(norm(part) in {country+" - "+city,city+" - "+country,country+", "+city,city+", "+country} for part in v.split(" / "))]
-        if len(options)!=1:
-            reasons["location missing or ambiguous"] += 1
-            continue
+        # Explicit temporary test structure, previously verified in this tenant.
+        if client.tenant != "arrise":
+            raise Stop("Temporary structure is only approved for arrise pilot")
+        if "test" not in cache:
+            _, links = catalog(client,folder,[{"department":"Promotions"}])
+            cache["test"]=links[norm("Promotions")]
+        if "1549385" not in cache["test"]:
+            raise Stop("Known test structure unavailable")
+        options=["1549385"]
         req=str(job["requisitionId"])
         body={"data":{"type":"jobs","attributes":{"title":"TEST - MIGRATION - "+title,"status":"open","visibility":"private_job","description":desc,"employment_type":employment,"external_key_responsibilities_header":"Key responsibilities","key_responsibilities":job.get("keyResponsibilities") or desc,"selected_hiring_workflow_id":str(wf["id"]),"ask_for_address":True},"relationships":{"structure_link":rel("structure_links",options[0])}}}
         plan.append((req,body,grouped[key][:3]))
