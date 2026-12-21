@@ -58,9 +58,10 @@ def main():
     grouped = {}
     reasons = Counter()
     print("Recent New distinct application rows:", len(rows))
+    print("Pilot contact policy: synthetic emails, no phone numbers")
     for key,cid,aid,first,last,email,phone,state,raw in rows:
         raw = raw or {}
-        attrs = dict(first_name=first,last_name=last,email=email,address1=raw.get("address"),town=raw.get("city"),country=raw.get("countryName") or raw.get("country"),postcode=raw.get("postalCode"),skip_notifications_on_create=True)
+        attrs = dict(first_name=first,last_name=last,email="migration-"+hashlib.sha256(str(aid).encode()).hexdigest()[:20]+"@example.invalid",address1=raw.get("address"),town=raw.get("city"),country=raw.get("countryName") or raw.get("country"),postcode=raw.get("postalCode"),skip_notifications_on_create=True)
         if not all(str(attrs[k] or "").strip() for k in ("first_name","last_name","email","address1","town","country")):
             reasons["candidate missing required fields"] += 1
             continue
@@ -68,8 +69,7 @@ def main():
             attrs.pop("postcode")
         if raw.get("address2"):
             attrs["address2"]=raw["address2"]
-        if phone and len(str(raw.get("countryCode") or ""))==2:
-            attrs.update(phone=phone,phone_iso2=raw["countryCode"].upper())
+        # Do not transfer real phone numbers in the pilot.
         grouped.setdefault(key,[]).append((aid,attrs))
     wfbody = client.request("hiring_workflows?include=stages")
     stages = {str(x["id"]):x["attributes"] for x in wfbody.get("included",[]) if x["type"]=="stages"}
