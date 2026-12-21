@@ -108,3 +108,13 @@ IDs. The recent breakdown assumes sent_date is an application date and uses the
 database session date. It does not determine eligibility. Date maxima in sync
 tables do not establish successful completion. Verify the source job inventory,
 timestamps and workflow classification before selecting applications.
+
+## Open requisitions only
+
+After the probe, run `python -m ats.jobs` with the virtual environment active.
+This reads the Jobvite job feed in pages of 500 with a five-second pause.
+It counts unique Open eIds independently of applications, including visible
+vacancies without applicants. It prints aggregate counts only. No local
+records are saved. Compare with the Open filter in the Jobvite UI for the
+same access scope and time. A live feed can change while paging.
+Missing customField counts empty containers, not individual required fields.
