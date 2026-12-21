@@ -1,0 +1,62 @@
+# Jobvite → Pinpoint
+
+Python 3.11+ • standard library • offline preflight and optional read-only probe.
+
+Run from the repository root in PowerShell (replace py with python3 on Linux).
+
+```powershell
+py -m unittest discover -s tests
+py -m ats examples/demo.json examples/rules.json --as-of 2026-12-21
+```
+
+Expected demo result is two included jobs, two applications for one candidate,
+one excluded by age, one excluded by job status and one unknown state.
+No network access is needed. There is no import or write command.
+
+## Snapshot contract
+
+Use the example shape with string identifiers and nonempty string field values.
+Keep local files under private/ and out of Git. Avoid names, emails and CVs.
+Supply jobs independently of applications so empty requisitions survive.
+Use a consistent snapshot of both tables. Normalize department labels first.
+Only Open is in scope. Review all other source status values before rollout.
+workflow_id is a resolved destination workflow, never a source stage ID.
+Map source workflow_state_eid to in_process or final in rules.states after review.
+If IDs are ambiguous across workflows, qualify them upstream. Unknown IDs block selection.
+Use the original application date normalized to YYYY-MM-DD in the agreed business
+timezone. Final applications must be newer than six calendar months before
+the reference date. In-process applications have no age limit. Invalid or future
+dates are flagged. Missing dates are allowed only for in-process applications.
+
+Field checks cover presence and constant conflicts. They do not verify remote
+option IDs, data types, conditional questions or permissions. A blocked parent
+blocks all children. Counts show the first blocking reason per row. Include
+means eligible for further checks, never authorization to publish.
+
+## Optional connectivity check
+
+```powershell
+py -m ats.probe
+```
+
+Use a terminal and a read-only test key. Enter only the tenant subdomain,
+then enter the key at the hidden prompt. No credentials in arguments or files.
+GET requests check the first page of jobs, custom fields and hiring workflows
+with stages. The output shows status and page counts only. This is not a full
+inventory. The default jobs listing can omit confidential jobs.
+
+## Before implementing writes
+
+1. Reconcile source counts and approve workflow mappings. Verify original
+   dates, required answers, privacy scope and field writeability.
+2. Resolve destination IDs per tenant. Record source and target IDs separately.
+   Persist a unique mapping per tenant, entity type and source ID. Reconcile
+   ambiguous timeouts before retrying. Never deduplicate applications by email.
+3. Pilot a draft job in a sandbox. Explicitly map stages. Use synthetic records
+   with example.invalid addresses and skip_notifications_on_create=true.
+   Check downstream automations separately. Reconcile counts and rerun the
+   pilot to demonstrate zero duplicates before rollout.
+
+[Create job](https://developers.pinpointhq.com/reference/post-jobs) ·
+[Create application](https://developers.pinpointhq.com/reference/post-applications) ·
+[Authentication](https://developers.pinpointhq.com/docs/authentication)

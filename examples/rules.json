@@ -1,0 +1,8 @@
+{
+  "required": ["Site", "Level"],
+  "department": "Example",
+  "when_match": ["Language"],
+  "otherwise": ["Reason"],
+  "constants": {"Level": "Entry"},
+  "states": {"S1": "in_process", "S2": "final"}
+}

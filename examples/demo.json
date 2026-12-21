@@ -1,0 +1,14 @@
+{
+  "jobs": [
+    {"job_eid":"J1","jobState":"Open","title":"Test","workflow_id":"W1","department":"Example","fields":{"Site":"A","Language":"English"}},
+    {"job_eid":"J2","jobState":"Closed"},
+    {"job_eid":"J3","jobState":"Open","title":"Test B","workflow_id":"W2","department":"Other","fields":{"Site":"B","Level":"Senior","Reason":"Growth"}}
+  ],
+  "applications": [
+    {"job_eid":"J1","application_eid":"A1","candidate_eid":"C1","workflow_state_eid":"S1","applied_on":"2024-01-01"},
+    {"job_eid":"J3","application_eid":"A2","candidate_eid":"C1","workflow_state_eid":"S2","applied_on":"2026-06-22"},
+    {"job_eid":"J1","application_eid":"A3","candidate_eid":"C2","workflow_state_eid":"S2","applied_on":"2026-06-21"},
+    {"job_eid":"J2","application_eid":"A4","candidate_eid":"C3","workflow_state_eid":"S1"},
+    {"job_eid":"J1","application_eid":"A5","candidate_eid":"C4","workflow_state_eid":"unknown"}
+  ]
+}
