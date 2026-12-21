@@ -37,17 +37,23 @@ def tunnel(ssh, local):
     return args + ["-L", forward, token(ssh["user"]) + "@" + token(ssh["host"])]
 
 
-def check(db, password):
+def check(db, password, audit=False):
     import psycopg
 
     with psycopg.connect(host="127.0.0.1", hostaddr="127.0.0.1",
                          port=port(db["local_port"]), dbname=db["database"],
                          user=db["user"], password=password, connect_timeout=7,
                          options="-c default_transaction_read_only=on -c statement_timeout=15000") as conn:
+        if audit:
+            conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         with conn.cursor() as cur:
             cur.execute("SHOW transaction_read_only")
             if cur.fetchone()[0] != "on":
                 raise RuntimeError("Se requiere modo de lectura")
+            if audit:
+                from .audit import report
+                cur.execute("SET LOCAL statement_timeout = '60s'")
+                return report(cur, db["schema"])
             cur.execute("""
                 SELECT table_name, count(*) FROM information_schema.columns
                 WHERE table_schema = %s GROUP BY table_name ORDER BY table_name
@@ -129,7 +135,7 @@ def diagnosis(error):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["tunnel", "check"], default="check", nargs="?")
+    parser.add_argument("action", choices=["tunnel", "check", "audit"], default="check", nargs="?")
     parser.add_argument("--direct", action="store_true", help="Usar conexión local existente")
     args = parser.parse_args()
     if args.action == "tunnel":
@@ -144,6 +150,9 @@ def main():
         connection = connected(cfg) if use_ssh else nullcontext(cfg["DB_PORT"])
         with connection as local_port:
             db["local_port"] = local_port
+            if args.action == "audit":
+                check(db, cfg["DB_PASSWORD"], audit=True)
+                return 0
             tables = check(db, cfg["DB_PASSWORD"])
     except psycopg.Error as error:
         print("Falló PostgreSQL.", error.sqlstate or type(error).__name__,

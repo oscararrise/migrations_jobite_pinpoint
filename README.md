@@ -84,3 +84,18 @@ inventory. The default jobs listing can omit confidential jobs.
 [Create job](https://developers.pinpointhq.com/reference/post-jobs) ·
 [Create application](https://developers.pinpointhq.com/reference/post-applications) ·
 [Authentication](https://developers.pinpointhq.com/docs/authentication)
+
+## Source diagnostics
+
+Run `python check.py audit` for aggregate counts and column metadata in one
+read-only snapshot. Each query has a 60-second timeout. The command replaces
+`private/source-audit.json` (ignored by Git). Treat workflow labels and schema
+metadata as internal, especially on synced drives. An optional private/mapping.json
+array with source_table and field keys enables exact column-name comparisons.
+
+Distinct job IDs only cover jobs represented in applications. Repeated candidate
+IDs across applications are expected. Extra rows count repeated nonblank primary
+IDs. The recent breakdown assumes sent_date is an application date and uses the
+database session date. It does not determine eligibility. Date maxima in sync
+tables do not establish successful completion. Verify the source job inventory,
+timestamps and workflow classification before selecting applications.
