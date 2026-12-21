@@ -1,0 +1,13 @@
+.env*
+private/
+*.local.*
+*.xlsx
+*.csv
+*.sql
+*.log
+*.db
+*.sqlite*
+*.pem
+.venv/
+__pycache__/
+*.pyc
