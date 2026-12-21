@@ -2,6 +2,16 @@
 
 Python 3.11+ • local configuration • offline preflight and optional read-only probe.
 
+## Jobvite API check without PostgreSQL
+
+In the active environment with python-dotenv installed, set JOBVITE_BASE_URL
+(https://api.jobvite.com/api/v2 or https://api.jvistg2.com/api/v2),
+JOBVITE_API_KEY and JOBVITE_API_SECRET in .env. Run `python -m ats.jobvite`.
+The probe requests one open requisition and one independent candidate sample.
+It reports status, counts and field presence only. It never writes to the ATS
+or stores the response. HTTP 200 alone does not establish migration coverage.
+No SSH, database or Pinpoint settings are needed. This is a probe only.
+
 ## Quick database check
 
 Run `python check.py` from the repository root. This sets up .venv if missing,
@@ -55,8 +65,7 @@ into the project. An existing project file always wins and both files are
 preserved in that case. Git ignores .env but cloud sync may still copy it.
 Running setup again preserves existing values. Only the template belongs in Git.
 Only this file is read. Use single quotes around values containing spaces or #.
-Set PINPOINT_SUBDOMAIN and PINPOINT_API_KEY for the probe. Jobvite keys
-are placeholders until the source client is implemented.
+Set PINPOINT_SUBDOMAIN and PINPOINT_API_KEY for the probe. 
 
 For an optional SSH tunnel set SSH_HOST, SSH_USER, SSH_KEY_PATH (or use an agent)
 and check the ports. Fill DB_NAME, DB_USER and DB_PASSWORD for a read-only role.
