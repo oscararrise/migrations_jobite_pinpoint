@@ -128,3 +128,63 @@ checks with constants. Optional private/mapping.json adds proposed aliases.
 Found means a nonblank source value, not a validated destination option.
 Unresolved fields may require another source. Missing departments are listed
 separately. No candidates, database, or Pinpoint calls are involved.
+
+## Compare Jobvite with the referrals database
+
+Install dependencies in the active virtual environment. The demo runs entirely
+offline, including when there is no .env file.
+
+```powershell
+python -m pip install -r requirements.txt
+python -m ats.compare --demo
+```
+
+The generated Excel workbook is under private/ and is ignored by Git.
+Store it in an approved location. Cloud sync can still copy local files.
+The demo uses invented jobs, states and counts.
+
+### Live read-only run
+
+Use the existing JOBVITE settings plus these separate keys in .env.
+Never put credentials in the tracked template. The DB_* and SSH_* settings of
+the original data warehouse are not used by this command.
+
+```dotenv
+REF_MODE=ssh
+REF_SSH_HOST=
+REF_SSH_USER=
+REF_SSH_PORT=22
+REF_SSH_KEY_PATH=
+REF_SSH_DB_HOST=127.0.0.1
+REF_SSH_DB_PORT=5432
+REF_DB_PORT=15433
+REF_DB_NAME=
+REF_DB_USER=
+REF_DB_PASSWORD=
+```
+
+For a pre-existing loopback connection use REF_MODE=direct and set the
+REF_DB_* values. Use a dedicated reader with CONNECT, schema USAGE and SELECT
+on public.jobvite_applications. No other tables are queried. Run
+`python -m ats.compare` after setup. It makes paged Jobvite GET requests,
+then uses a read-only repeatable-read transaction restricted to those job IDs.
+It never calls Pinpoint. A job without matching applications stays in the report.
+
+### Interpretation
+
+- Output tabs are Resumen, Vacantes, Estados, Campos and Guía. Candidate IDs,
+  contact details, raw payloads and custom field values are excluded from Excel.
+- If private/rules.local.json is absent, scope is unevaluated. Use the existing
+  rules format in examples/rules.json. Only approved source state IDs mapped to
+  in_process or final in states are classified. Other IDs stay under Revisar.
+- The six-month window uses the UTC date of sent_date, with an exclusive
+  lower bound. In-process applications have no age limit. Use --as-of YYYY-MM-DD
+  to fix the cutoff. This does not reconstruct past job status.
+- Field matches are provisional. The check compares job custom field codes with
+  the same codes in application.job.customField, using trimmed lowercase text.
+  Website category is checked on the job feed only. A single historical value
+  may still be obsolete. Confirm aliases, defaults, required fields and
+  destination options before any import. Coverage does not establish readiness.
+- This analysis cannot establish that the database holds all applications.
+  Reconcile source counts before migrating. The details table is deliberately
+  excluded because it can have multiple rows per requisition.
