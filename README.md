@@ -314,3 +314,11 @@ Use `--retry-422 RUN` with `--apply arrise` only for a confirmed legacy POST job
 checks duplicates and submits once. Never use this for a timeout or unknown
 outcome. A structured rejection is archived. An ambiguous response remains
 locked for reconciliation. No fields are dropped on retry.
+
+For onsite roles both preview and publication inspect the destination's
+workplace values via GET jobs. The rejected spelling `on_site` is never
+proposed. If there is no unique observed onsite equivalent, the optional
+attribute stays out of the request and remains pending in the workbook.
+Inspect the returned workplace setting after creation. For a structured
+422 already archived by this client, rerun the normal apply command after
+correcting the cause, without legacy retry flags.

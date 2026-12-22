@@ -174,3 +174,23 @@ class PublicJobTests(unittest.TestCase):
             report, message, structured = job_error(raw, 422, None, body, "secret")
             self.assertEqual(known, structured)
             self.assertTrue(message)
+
+    def test_422_workplace_correction_preserves_job_and_releases_marker(self):
+        from ats.job_mapping import resolve_workplace
+        from ats.job_validation import inspect_job
+        self.source["customField"].append(dict(fieldCode="working_type", value="On site"))
+        review, body = prepare(self.source, {"26930": "Support"}, self.links, [], "full_time")
+        attrs = body["data"]["attributes"]
+        attrs["workplace_type"] = "on_site"
+        self.assertTrue(inspect_job(body, [])["issues"])
+        self.client.request.side_effect = InvalidPayload("HTTP 422: invalid workplace_type")
+        with self.assertRaises(InvalidPayload):
+            publish(self.client, self.folder, body)
+        review, corrected = prepare(self.source, {"26930": "Support"}, self.links, [], "full_time")
+        self.client.rows.return_value = [{"attributes": {"workplace_type": "in_office"}}]
+        resolve_workplace(self.client, review)
+        self.assertEqual(corrected["data"]["attributes"], dict(attrs, workplace_type="in_office"))
+        self.client.rows.return_value = []
+        self.client.request.side_effect = [{"data": dict(corrected["data"], id="108")}] * 2
+        publish(self.client, self.folder, corrected)
+        self.assertEqual(self.client.request.call_count, 3)

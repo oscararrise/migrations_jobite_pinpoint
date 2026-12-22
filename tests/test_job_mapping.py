@@ -78,3 +78,28 @@ class JobMappingTests(unittest.TestCase):
         self.preview(dict(unknown_code="private"), other="private")
         self.assertIn("unknown_code", self.source["unmapped_codes"])
         self.assertNotIn("private", str(self.source))
+
+    def test_onsite_requires_observed_destination_value(self):
+        from ats.job_mapping import resolve_workplace
+        for spelling in ("On site", "On-site", "Onsite", "on_site"):
+            body = self.preview(dict(working_type=spelling))
+            attrs = body["data"]["attributes"]
+            self.assertNotIn("workplace_type", attrs)
+            client = Mock()
+            client.rows.return_value = [{"attributes": {"workplace_type": v}}
+                                        for v in ("remote", "hybrid", "onsite", "onsite")]
+            resolve_workplace(client, self.review)
+            self.assertEqual(attrs["workplace_type"], "onsite")
+            self.assertIn("workplace_type\nonsite", [r[2] for r in comparison(self.source, self.review)])
+            client.request.assert_not_called()
+
+    def test_no_guess_for_unrecognized_or_ambiguous_values(self):
+        from ats.job_mapping import resolve_workplace
+        for observed in ([], ["on_site"], ["hybrid", "remote"], ["office", "onsite"]):
+            body = self.preview(dict(working_type="On site"))
+            client = Mock()
+            client.rows.return_value = [{"attributes": {"workplace_type": v}} for v in observed]
+            resolve_workplace(client, self.review)
+            self.assertNotIn("workplace_type", body["data"]["attributes"])
+            self.assertIn("Pendiente", self.review["extra"]["workplace_type"]["reason"])
+            self.assertIn("On site", str(self.review["extra"]["workplace_type"]["inputs"]))

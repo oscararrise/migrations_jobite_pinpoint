@@ -13,6 +13,8 @@ def inspect_job(body, definitions):
     data = body["data"]
     rel = data["relationships"]
     issues = [key for key in REQUIRED if not filled(data["attributes"].get(key))]
+    if data["attributes"].get("workplace_type") == "on_site":
+        issues.append("workplace_type: on_site rejected by Pinpoint")
     if not rel.get("structure_link", {}).get("data", {}).get("id"):
         issues.append("structure_link")
     definitions = {str(d["id"]): d["attributes"] for d in definitions}

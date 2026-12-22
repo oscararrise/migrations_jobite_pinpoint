@@ -10,7 +10,7 @@ from uuid import uuid4
 from .compare import load_jobs
 from .config import ROOT, settings
 from .fields import norm
-from .job_mapping import custom_catalog
+from .job_mapping import custom_catalog, resolve_workplace
 from .job_preview import build_preview, save, select_job
 from .job_report import export_comparison
 from .job_validation import inspect_job
@@ -155,6 +155,9 @@ def publish(client, folder, body, retry_rejected=None, *, retry_422=None):
             or any(actual.get(k) != attrs[k] for k in ("title", "status", "visibility"))):
         raise Stop("Created, verification incomplete. Do not retry. Check ID " + remote)
     print("Verified open external job and structure:", remote, expected)
+    print("workplace_type returned:", actual.get("workplace_type"))
+    if attrs.get("workplace_type") != actual.get("workplace_type"):
+        print("Check workplace_type in Pinpoint for existing job", remote, "Do not repost.")
 
 
 def main():
@@ -187,6 +190,7 @@ def main():
         links = groups[norm(source["department"])]
         definitions = custom_catalog(client)
         review, body = prepare(source, flows, links, definitions, args.hours)
+        resolve_workplace(client, review)
         if body is not None:
             validation = inspect_job(body, definitions)
             review["validation"] = validation

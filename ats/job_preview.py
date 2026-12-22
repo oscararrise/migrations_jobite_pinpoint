@@ -9,7 +9,7 @@ import re
 from .compare import LABELS, load_jobs
 from .config import ROOT, settings
 from .fields import filled, norm
-from .job_mapping import EXTRA_CODES, EXTRA_KEYS, add_custom_fields, custom_catalog, extend_attributes
+from .job_mapping import EXTRA_CODES, EXTRA_KEYS, add_custom_fields, custom_catalog, extend_attributes, resolve_workplace
 from .job_report import export_comparison
 from .pilot import Client, Stop, catalog
 from .structure import ID_KEYS, SUBSIDIARY_KEYS, company_evidence, resolve
@@ -157,6 +157,7 @@ def run(req, cfg, root):
         print("Custom field catalog unavailable. See pending fields in Excel.")
         definitions = []
     review, body = build_preview(source, workflows, groups[norm(source["department"])], definitions)
+    resolve_workplace(client, review)
     review["catalog_job_fields"] = len(definitions)
     print("Proposed attributes:", sum(v is not None for v in review["proposed_attributes"].values()),
           "| custom:", len(review["proposed_custom_attributes"]))

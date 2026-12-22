@@ -31,7 +31,29 @@ PERIODS = {"hour": "hour hourly", "day": "day daily", "week": "week weekly",
 FREQUENCY = {word: period for period, words in PERIODS.items() for word in words.split()}
 FREQUENCY["two weeks"] = "two_weeks"
 MODES = {"remote": "remote", "fully remote": "remote", "hybrid": "hybrid",
-         "onsite": "on_site", "on site": "on_site"}
+         "onsite": "onsite", "on site": "onsite"}
+
+
+def resolve_workplace(client, review):
+    """Use only a single onsite spelling seen in the destination's job records."""
+    field = review["extra"]["workplace_type"]
+    if field.get("canonical") != "onsite":
+        return
+    observed = set()
+    for row in client.rows("jobs", **{"fields[jobs]": "workplace_type"}):
+        value = row["attributes"].get("workplace_type")
+        if isinstance(value, str) and value:
+            observed.add(value)
+    field["observed"] = sorted(observed)
+    candidates = {v for v in observed if v != "on_site" and norm(v) in
+                  {"on site", "onsite", "in office", "office based", "in person", "office"}}
+    if len(candidates) == 1:
+        value = candidates.pop()
+        review["proposed_attributes"]["workplace_type"] = value
+        field["reason"] = None
+        print("workplace_type: On site ->", value)
+    else:
+        print("workplace_type omitted. Observed:", field["observed"])
 
 
 def number(value):
@@ -89,6 +111,9 @@ def extend_attributes(source, fields, attrs):
             continue
         if len(values) != 1:
             item["reason"] = "Conflicto entre fuentes"
+            continue
+        if dest == "workplace_type" and values == {"onsite"}:
+            item.update(canonical="onsite", reason="Pendiente · sin código presencial único en Pinpoint")
             continue
         item["reason"] = None
         attrs[dest] = values.pop()
