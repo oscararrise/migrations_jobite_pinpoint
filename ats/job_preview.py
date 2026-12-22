@@ -92,11 +92,16 @@ def description_duties(description):
     return None
 
 
-def build_preview(source, workflows, links, definitions=()):
+def build_preview(source, workflows, links, definitions=(), *, approved=None):
     """Use department-scoped links. Never choose the first ambiguous match."""
     target = WORKFLOWS.get(norm(source["workflow"]))
     matches = [key for key, name in workflows.items() if norm(name) == target]
     structure = resolve(source, links)
+    if approved and "workflow_id" in approved:
+        matches = [str(approved["workflow_id"])]
+    if approved and "structure_id" in approved:
+        key = str(approved["structure_id"])
+        structure.update(matches={key: links[key]}, reason=None, approved=True)
     choices = structure["matches"]
     fields = field_review(source)
     types = [source["jobType"], *fields["contract_type"]["values"]]

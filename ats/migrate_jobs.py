@@ -13,8 +13,9 @@ from uuid import uuid4
 from .compare import load_jobs
 from .config import ROOT, settings
 from .fields import norm
+from .job_batch_fields import duties, mapped_source, pending_owners, profile
 from .job_mapping import custom_catalog, resolve_workplace
-from .job_preview import HOURS, build_preview, save, select_job
+from .job_preview import build_preview, save, select_job
 from .job_publish import split_sections
 from .job_roles import ROLES, assign_roles, email
 from .job_validation import inspect_job
@@ -90,7 +91,7 @@ def visibility(job):
     raise Stop("Review postingType")
 
 
-def prepare_job(client, job, jobs, workflows, links, definitions, hours):
+def prepare_job(client, job, jobs, workflows, links, definitions, hours, rule, defer):
     req = str(job["requisitionId"])
     src = select_job(jobs, req)
     if not norm(src["title"]) or not src["division_source"]["names"]:
@@ -101,14 +102,7 @@ def prepare_job(client, job, jobs, workflows, links, definitions, hours):
         city=job.get("locationCity"),
         numberOfPositions=job.get("openings"),
     )
-    if hours is not None:
-        values = [src["jobType"]] + [
-            x["value"] for x in src["customField"] if x["fieldCode"] == "contract_type"
-        ]
-        known = {HOURS[norm(v)] for v in values if norm(v) in HOURS}
-        if hours not in HOURS.values() or known - {hours}:
-            raise Stop("Invalid hours or conflict with Jobvite")
-        src["jobType"] = hours
+    mapped_source(src, job, workflows, links, hours, rule)
     intro, sections = split_sections(src.get("description") or "")
     src["description"] = intro
     for dest, field in (
@@ -120,7 +114,12 @@ def prepare_job(client, job, jobs, workflows, links, definitions, hours):
             if src.get(field) and src[field] != sections[dest][1]:
                 raise Stop("Conflicting section " + dest)
             src[field] = sections[dest][1]
-    review, body = build_preview(src, workflows, links, definitions)
+    if not src.get("keyResponsibilities") and not any(
+        f["fieldCode"] == "list_of_main_responsibilities" and f["value"] for f in src["customField"]
+    ):
+        src["description"], src["keyResponsibilities"] = duties(src["description"])
+    review, body = build_preview(src, workflows, links, definitions, approved=rule)
+    review["approved"] = rule
     review["unmapped_codes"] = src["unmapped_codes"]
     review["unmapped_keys"] = src["unmapped_keys"]
     attrs = review["proposed_attributes"]
@@ -131,7 +130,7 @@ def prepare_job(client, job, jobs, workflows, links, definitions, hours):
         attrs["external_" + dest + "_header"] = heading
     resolve_workplace(client, review)
     for key in ("custom_country", "headcount_maximum"):
-        if not attrs.get(key):
+        if not attrs.get(key) and not (key == "headcount_maximum" and rule.get("omit_openings") is True):
             review["blockers"].append(key)
     for key in ("custom_town", "workplace_type"):
         if review["extra"][key]["inputs"] and not attrs.get(key):
@@ -143,7 +142,12 @@ def prepare_job(client, job, jobs, workflows, links, definitions, hours):
             for key in ("email", "userName"):
                 if email(person.get(key)) not in (None, direct):
                     review["blockers"].append(primary + " identity conflict")
-    assign_roles(client, job, review, require_manager=True, require_recruiter=True, jobs=jobs.values())
+    if defer:
+        review["roles"] = pending_owners(job)
+    else:
+        assign_roles(
+            client, job, review, require_manager=True, require_recruiter=True, jobs=jobs.values()
+        )
     if body:
         validation = inspect_job(body, definitions)
         review["validation"] = validation
@@ -167,24 +171,33 @@ def stable(body):
     return copy
 
 
-def duplicate(job, existing):
+def duplicate(job, existing, link=None):
     title = norm(job["title"])
     for row in existing:
         other = norm(row["attributes"].get("title"))
         if not other:
             raise Stop("Cannot check Pinpoint job title")
         if other == title or other.endswith(" " + title):
+            relation = ((row.get("relationships") or {}).get("structure_link") or {}).get("data") or {}
+            other_link = relation.get("id") or row["attributes"].get("structure_link_id")
+            if link and other_link and str(other_link) != str(link):
+                continue
             return str(row["id"])
 
 
-def plan(client, jobs, pairs, hours, folder, previous):
+def plan(client, jobs, pairs, hours, folder, previous, *, defer=False, rules=None):
     indexes = catalog_indexes(client)
     definitions = custom_catalog(client)
     if not definitions:
         raise Stop("No visible Pinpoint job field definitions")
     existing = list(client.rows("jobs", **FILTER))
+    visible = {str(row["id"]): row for row in existing}
     counts = Counter(str(j.get("requisitionId")).strip() for j in jobs.values())
-    titles = Counter(norm(jobs[eid].get("title")) for eid in pairs.values() if eid in jobs)
+
+    def identity(job):
+        return tuple(norm(job.get(k)) for k in ("title", "department", "location"))
+
+    titles = Counter(identity(jobs[eid]) for eid in pairs.values() if eid in jobs)
     groups, results = {}, {}
     for req, eid in pairs.items():
         row = results[req] = {"eid": eid, "state": "blocked", "reasons": []}
@@ -204,15 +217,33 @@ def plan(client, jobs, pairs, hours, folder, previous):
                 location=job.get("location"),
             )
             if eid in previous:
-                row.update(state="recorded" if previous[eid] else "pending", remote=previous[eid])
+                remote = previous[eid]
+                row.update(state="pending", remote=remote)
+                if remote:
+                    prior = visible.get(remote)
+                    if prior is None and str(remote).isdigit():
+                        prior = client.request("jobs/" + str(remote))["data"]
+                    attrs = prior.get("attributes", {}) if prior else {}
+                    if (
+                        prior
+                        and str(prior.get("id")) == str(remote)
+                        and norm(attrs.get("title")) == norm(job["title"])
+                        and attrs.get("status") == "open"
+                    ):
+                        row["state"] = "recorded"
+                    else:
+                        row["reasons"].append("Verify prior Pinpoint job before retry")
+                else:
+                    row["reasons"].append("Prior attempt pending reconciliation")
                 continue
-            if norm(job["title"]).startswith("withdrawal req"):
+            rule = (rules or {}).get(req, {})
+            if (
+                norm(job["title"]).startswith("withdrawal req")
+                and rule.get("approved_withdrawal") is not True
+            ):
                 raise Stop("Withdrawal req: confirm scope with TA")
-            if titles[norm(job["title"])] > 1:
-                row["reasons"].append("Repeated title within cohort")
-            remote = duplicate(job, existing)
-            if remote:
-                row["reasons"].append("Possible Pinpoint duplicate " + remote)
+            if titles[identity(job)] > 1 and rule.get("distinct_requisition") is not True:
+                row["reasons"].append("Repeated title + department + location")
             dept = norm(job["department"])
             if dept not in groups:
                 directory = folder / ("department-" + str(len(groups)))
@@ -220,8 +251,20 @@ def plan(client, jobs, pairs, hours, folder, previous):
                 _, mapping = catalog(client, directory, [job], indexes=indexes)
                 groups[dept] = mapping[dept]
             review, body = prepare_job(
-                client, job, jobs, indexes[0], groups[dept], definitions, hours.get(req)
+                client,
+                job,
+                jobs,
+                indexes[0],
+                groups[dept],
+                definitions,
+                hours.get(req),
+                (rules or {}).get(req, {}),
+                defer,
             )
+            links = review["structure_matches"]
+            remote = duplicate(job, existing, next(iter(links)) if len(links) == 1 else None)
+            if remote:
+                row["reasons"].append("Possible Pinpoint duplicate " + remote)
             row["reasons"].extend(review["blockers"])
             row["warnings"] = list(review["unmapped_codes"]) + [
                 code for code, field in review["fields"].items() if field.get("reason")
@@ -233,6 +276,10 @@ def plan(client, jobs, pairs, hours, folder, previous):
             )
             row["visibility"] = review["proposed_attributes"].get("visibility")
             row["owners"] = {k: v.get("user_id") for k, v in review["roles"].items()}
+            row["deferred"] = defer
+            row["approved"] = rule
+            if defer:
+                row["warnings"].append("Owners deferred")
             row["details"] = f"review-{len(results):04d}.json"
             save(folder, row["details"], review)
             if body and not row["reasons"]:
@@ -268,7 +315,7 @@ def selected(before, now, req=None):
             continue
         if (
             new["state"] != "ready"
-            or any(new[k] != old[k] for k in ("eid", "owners", "updated"))
+            or any(new[k] != old[k] for k in ("eid", "owners", "updated", "approved"))
             or stable(new["payload"]) != stable(old["payload"])
         ):
             raise Stop("Changed or blocked since review: " + key + ". Review a fresh plan.")
@@ -283,7 +330,7 @@ def verify_result(client, base, remote, body):
         "id",
         "structure_link",
         "selected_hiring_workflow_id",
-        *ROLES,
+        *(k for k in ROLES if k in attrs),
         *(key for key in CORE if key in attrs),
     }
     passed = {x["field"] for x in checks if x["state"] == "Coincide"}
@@ -291,7 +338,7 @@ def verify_result(client, base, remote, body):
         raise Stop("Created but verification incomplete: " + remote + ". Do not repost.")
 
 
-def apply(client, chosen, folder, base):
+def apply(client, chosen, folder, base, *, defer=False):
     if client.tenant != "arrise":
         raise Stop("Unexpected tenant")
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -305,7 +352,9 @@ def apply(client, chosen, folder, base):
                 row["state"] != "ready"
                 or body["data"]["type"] != "jobs"
                 or attrs["status"] != "open"
-                or not all(email(attrs.get(k)) for k in ROLES)
+                or row.get("deferred", False) != defer
+                or (defer and any(k in attrs for k in ROLES))
+                or (not defer and not all(email(attrs.get(k)) for k in ROLES))
             ):
                 raise Stop("Unsafe proposal " + req)
             client.error_folder = folder
@@ -325,6 +374,11 @@ def apply(client, chosen, folder, base):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--defer-owners",
+        action="store_true",
+        help="Record owners privately and omit both user assignments",
+    )
     parser.add_argument("--expected", type=int, default=199)
     parser.add_argument("--apply", choices=["arrise"])
     parser.add_argument("--plan", help="Reviewed dry-run ID")
@@ -355,8 +409,18 @@ def main():
         hours = read(path) if path.exists() else {}
         if not isinstance(hours, dict) or hours.keys() - pairs.keys():
             raise Stop("Invalid private/job_hours.json")
+        rule_path = PRIVATE / "job_overrides.json"
+        rules = read(rule_path) if rule_path.exists() else {}
+        if (
+            not isinstance(rules, dict)
+            or rules.keys() - pairs.keys()
+            or any(not isinstance(v, dict) for v in rules.values())
+        ):
+            raise Stop("Invalid private/job_overrides.json")
         if args.apply:
             prior = read(BATCH / args.plan / "plan.json")
+            if prior.get("defer_owners") != args.defer_owners:
+                raise Stop("Owner mode changed or old plan. Run a fresh preview.")
             if prior["pairs"] != pairs or prior["mode"] != "preview":
                 raise Stop("Snapshot changed or invalid plan")
         jobs = load_jobs(cfg)
@@ -365,19 +429,37 @@ def main():
         folder = BATCH / run
         folder.mkdir(mode=0o700, parents=True)
         print("Output:", folder)
-        results = plan(client, jobs, pairs, hours, folder, recorded(BASE))
+        stats = profile(jobs, pairs)
+        print("Source profile:", json.dumps(stats, ensure_ascii=False))
+        save(folder, "source_profile.json", stats)
+        if args.defer_owners:
+            print("Both owners deferred. No user lookup or assignment.")
+            save(
+                folder,
+                "pending_owners.json",
+                {
+                    req: {"eid": eid, "roles": pending_owners(jobs[eid])}
+                    for req, eid in pairs.items()
+                    if eid in jobs and str(jobs[eid].get("requisitionId")) == req
+                },
+            )
+        results = plan(
+            client, jobs, pairs, hours, folder, recorded(BASE), defer=args.defer_owners, rules=rules
+        )
         save(
             folder,
             "plan.json",
             {
                 "pairs": pairs,
+                "defer_owners": args.defer_owners,
                 "results": results,
                 "created": datetime.now(UTC).isoformat(),
                 "mode": "apply" if args.apply else "preview",
             },
         )
         summary = {
-            k: {name: v for name, v in row.items() if name != "payload"} for k, row in results.items()
+            k: {name: v for name, v in row.items() if name not in {"payload", "approved"}}
+            for k, row in results.items()
         }
         save(folder, "summary.json", summary)
         print("Counts:", dict(Counter(row["state"] for row in results.values())))
@@ -392,7 +474,7 @@ def main():
         chosen = selected(prior["results"], results, args.req)
         if not chosen:
             raise Stop("No new ready requisitions selected.")
-        apply(client, chosen, folder, BASE)
+        apply(client, chosen, folder, BASE, defer=args.defer_owners)
         print("Created and verified:", len(chosen))
     except (Stop, ValueError, RuntimeError, OSError, HTTPException, sqlite3.Error) as exc:
         parser.exit(1, str(exc) + "\n")

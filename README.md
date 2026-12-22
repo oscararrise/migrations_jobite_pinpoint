@@ -16,7 +16,61 @@ necesita JOBVITE_BASE_URL (api.jobvite.com por HTTPS), JOBVITE_API_KEY,
 JOBVITE_API_SECRET, PINPOINT_SUBDOMAIN=arrise y PINPOINT_API_KEY. El comando
 no abre SSH ni PostgreSQL y no procesa aplicaciones ni candidatos.
 
-### Revisar sin publicar
+### Primera carga antes de aprovisionar usuarios
+
+Para el lote de 199 usa una vista previa nueva con asignaciones diferidas.
+
+```powershell
+python -m ats.migrate_jobs --defer-owners
+```
+
+Este modo omite ambas asignaciones para todo el lote, incluso si la cuenta
+ya existe. No consulta el directorio de Pinpoint. Guarda en cada ejecución
+`pending_owners.json` con los correos disponibles en Jobvite para su posterior
+conciliación. Es una referencia local, sin sincronización automática.
+`source_profile.json` muestra las 12 categorías más frecuentes de cada campo.
+No compartas los archivos privados. Revisa también los datos de la vacante
+que ya figura en el registro de publicaciones. Si el ID ya no se puede verificar,
+queda pendiente. No borres el registro.
+
+El plan queda asociado al modo elegido. Repite `--defer-owners` al publicar.
+Usa primero un ID que figure como ready. Ambos comandos siguientes hacen
+escrituras reales. Una vacante externa en estado open puede recibir solicitudes
+inmediatamente, sin pasar por el circuito de aprobación de Pinpoint.
+
+```powershell
+python -m ats.migrate_jobs --defer-owners --apply arrise --plan ID --req REQ
+python -m ats.migrate_jobs --defer-owners --apply arrise --plan ID --all-ready
+```
+
+Para excepciones confirmadas por TA, crea `private/job_overrides.json` con
+una entrada por número de requisición. Ejemplo ilustrativo con valores ficticios.
+
+```json
+{
+  "1234": {
+    "eid": "ejemplo",
+    "hours": "part_time",
+    "structure_id": "2345",
+    "workflow_id": "3456",
+    "responsibilities": "<p>Texto aprobado por TA</p>"
+  }
+}
+```
+
+Incluye siempre el eId real y solo los campos que correspondan. Las estructuras
+deben pertenecer al departamento y división de origen. Valida la sede y la
+unidad en los catálogos. El workflow debe existir. Revisa la separación de
+secciones HTML antes de publicar. No se deduce la jornada de un contrato
+permanente. Para una vacante sin límite de plazas confirmado se permite
+`omit_openings: true` solo si el dato falta o es cero. Si TA confirma el alcance
+de una vacante Withdrawal req, usa `approved_withdrawal: true` en su entrada.
+Para títulos idénticos en el mismo departamento y ubicación confirma que
+son plazas independientes antes de usar `distinct_requisition: true` por ID.
+Los posibles duplicados en Pinpoint siguen requiriendo conciliación.
+Regenera la vista previa después de cada corrección.
+
+### Revisar con asignación obligatoria
 
 ```powershell
 python -m ats.migrate_jobs
@@ -32,7 +86,7 @@ la creación. Los archivos contienen datos internos y deben mantenerse privados.
 El comando conserva los títulos y crea en estado open con notify=false.
 Una vacante externa puede aparecer en el portal real. Una marca de privacidad
 o uso interno restringe la visibilidad. Se bloquean indicadores desconocidos,
-coincidencias ambiguas, títulos repetidos, Withdrawal req, campos obligatorios
+coincidencias ambiguas, títulos repetidos en la misma sede y departamento, Withdrawal req, campos obligatorios
 faltantes y responsables sin una cuenta de destino verificable. Corrige el
 origen o el directorio y genera otro plan. Si el tipo de contrato no define
 la jornada, registra solo las jornadas confirmadas por TA en el archivo opcional

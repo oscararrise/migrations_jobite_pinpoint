@@ -215,3 +215,96 @@ class BatchTests(unittest.TestCase):
             pilot.main()
         api.assert_called_once()
         postgres.assert_not_called()
+
+    def batch(self, records, **opts):
+        folder = self.folder / str(len(list(self.folder.iterdir())))
+        folder.mkdir()
+        return m.plan(
+            self.client,
+            {j["eId"]: j for j in records},
+            m.cohort(records, len(records)),
+            {},
+            folder,
+            opts.pop("previous", {}),
+            defer=True,
+            **opts,
+        )
+
+    @patch("ats.migrate_jobs.verify")
+    def test_deferred_owners_not_submitted_or_required(self, verify):
+        verify.return_value = [
+            {"field": k, "state": "Coincide"} for k in (*m.CORE, "selected_hiring_workflow_id")
+        ]
+        result = self.batch([dict(job(1), primaryHiringManagerEmail=None)])
+        self.assertFalse(any(c.args[0] == "users" for c in self.client.rows.call_args_list))
+        self.assertFalse(set(m.ROLES) & result["1"]["payload"]["data"]["attributes"].keys())
+        with self.assertRaises(m.Stop):
+            m.apply(self.client, result, self.folder, self.folder)
+        m.apply(self.client, result, self.folder, self.folder, defer=True)
+        self.client.request.assert_called_once()
+
+    def test_headcount_needs_confirmation(self):
+        jobs = [dict(job(1), openings=0)]
+        self.assertIn("headcount_maximum", self.batch(jobs)["1"]["reasons"])
+        r = self.batch(jobs, rules={"1": {"eid": "eid1", "omit_openings": True}})["1"]
+        self.assertEqual(r["state"], "ready")
+        self.assertNotIn("headcount_maximum", r["payload"]["data"]["attributes"])
+
+    def test_source_hours_and_section(self):
+        j = dict(
+            job(1),
+            jobType="Permanent",
+            customField=[{"fieldCode": "employment_type", "value": "Part-time"}],
+            description="<p>Intro</p><p><strong>Responsibilities:</strong></p><ul><li>Review</li></ul>",
+        )
+        attrs = self.batch([j])["1"]["payload"]["data"]["attributes"]
+        self.assertEqual(attrs["employment_type"], "part_time")
+        self.assertEqual(attrs["key_responsibilities"], "<ul><li>Review</li></ul>")
+        self.assertEqual(attrs["description"], "<p>Intro</p>")
+
+    def test_wrong_scope_rejected(self):
+        for rule in (
+            {"eid": "bad", "hours": "full_time"},
+            {"eid": "eid1", "structure_id": "404"},
+            {"eid": "eid1", "workflow_id": "404"},
+            {"eid": "eid1", "omit_openings": True},
+        ):
+            self.assertEqual(self.batch([job(1)], rules={"1": rule})["1"]["state"], "blocked")
+
+    def test_override_for_ambiguous_fields(self):
+        j = dict(job(1), workflow="Other", location="Alias", description="<p>Intro</p>")
+        rule = {"eid": "eid1", "workflow_id": "3", "structure_id": "1", "responsibilities": "Lead"}
+        self.assertEqual(self.batch([j], rules={"1": rule})["1"]["state"], "ready")
+
+    def test_prior_remote_not_blindly_accepted(self):
+        self.assertEqual(self.batch([job(1)], previous={"eid1": "987"})["1"]["state"], "pending")
+        self.client.request.return_value["data"]["attributes"] = {"title": "Vacancy 1", "status": "open"}
+        self.assertEqual(self.batch([job(1)], previous={"eid1": "987"})["1"]["state"], "recorded")
+
+    def test_same_title_distinct_link(self):
+        other = {"id": "8", "attributes": {"title": "Vacancy 1", "structure_link_id": "2"}}
+        self.assertIsNone(m.duplicate(job(1), [other], "1"))
+        self.assertEqual(m.duplicate(job(1), [other], "2"), "8")
+
+    def test_deferred_batch_size_and_withdrawals(self):
+        records = [
+            dict(job(i), primaryHiringManagerEmail=None, primaryRecruiterEmail=None) for i in range(199)
+        ]
+        for j in records[:11]:
+            j["title"] = "Withdrawal req " + j["title"]
+        result = self.batch(records, previous={"eid198": None})
+        self.assertEqual(sum(r["state"] == "ready" for r in result.values()), 187)
+        self.assertEqual(sum(r["state"] == "blocked" for r in result.values()), 11)
+        self.assertEqual(result["198"]["state"], "pending")
+        self.client.request.assert_not_called()
+
+    def test_scope_override_requires_correct_eid(self):
+        records = [dict(job(1), title="Withdrawal req - example")]
+        self.assertEqual(
+            self.batch(records, rules={"1": {"eid": "bad", "approved_withdrawal": True}})["1"]["state"],
+            "blocked",
+        )
+        self.assertEqual(
+            self.batch(records, rules={"1": {"eid": "eid1", "approved_withdrawal": True}})["1"]["state"],
+            "ready",
+        )
