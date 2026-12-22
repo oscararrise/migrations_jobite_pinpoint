@@ -53,13 +53,15 @@ class Client:
         finally:
             conn.close()
 
-    def rows(self, route, **params):
+    def rows(self, route, *, included=None, **params):
         seen = set()
         size = 1000 if route in ("structure_links", "departments") else 100
         limit = 5 if route in ("structure_links", "departments") else 100
         for number in range(1, limit + 1):
             query = urlencode({**params, "page[number]": number, "page[size]": size})
             body = self.request(route + "?" + query)
+            if included is not None:
+                included.extend(body.get("included") or [])
             rows = body["data"]
             if not isinstance(rows, list):
                 raise Stop("Expected list response.")

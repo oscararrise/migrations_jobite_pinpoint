@@ -238,8 +238,9 @@ ambiguous matches or conflicting custom values block the preview. Check
 
 When unblocked, inspect `03_pinpoint_preview.json`. The proposed job is open,
 private and prefixed for testing. Verify the full structure, workflow and
-custom field definitions. Only the internal title is proposed as a text
-attribute when present. Other custom values stay in the review. An open job
+custom field definitions. Custom values use job-scoped catalog IDs and types.
+Unresolved options remain in the workbook. Inspect unmapped source keys in
+`01_jobvite.json` without exporting their potentially personal values. An open job
 can bypass sign-off. This command has no apply mode.
 
 After catalog lookup, the command also saves `job_comparison.xlsx` even if
@@ -248,3 +249,13 @@ and the proposed Pinpoint value. No destination data is written or read back.
 Only explicit full-time or part-time values from jobType or contract_type
 determine hours. Responsibilities must come from the job itself. The command
 never substitutes the whole description or reads an application.
+
+
+The preview checks company display name (not a change of legal entity),
+workplace, compensation, location, benefits, skills, deadline and headcount.
+An explicit gross annual amount can supply both bounds of a fixed annual
+salary. A conflicting range, currency or frequency leaves pay out of the
+proposal. Pay is hidden by default. Check the original range and units.
+A clearly labeled HTML responsibilities section can supply missing duties.
+Jobvite identifiers remain local because a Pinpoint requisition relationship
+must not be inferred from a Jobvite number. Treat local reports as confidential.

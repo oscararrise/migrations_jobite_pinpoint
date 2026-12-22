@@ -63,6 +63,8 @@ class JobPreviewTests(unittest.TestCase):
             {"data": [{"id": "1", "attributes": {"name": "Support"}}]},
             {"data": [{"id": "2", "attributes": {"name": "Promotions"}}]},
             {"data": [{"id": "3", "attributes": {"names": ["Promotions", "London"]}}]},
+            {"data": [{"id": "45570", "attributes": {"name": "Internal job title",
+                       "resource_type": "job", "field_type": "text"}}]},
         ]
         with TemporaryDirectory() as tmp:
             run("7694", {"PINPOINT_SUBDOMAIN": "arrise", "PINPOINT_API_KEY": "test"}, Path(tmp))
@@ -70,7 +72,7 @@ class JobPreviewTests(unittest.TestCase):
             self.assertNotIn("private", (folder / "01_jobvite.json").read_text())
             body = json.loads((folder / "03_pinpoint_preview.json").read_text())
         self.assertEqual([call.args[0].split("?")[0] for call in request.call_args_list],
-                         ["hiring_workflows", "departments", "structure_links"])
+                         ["hiring_workflows", "departments", "structure_links", "custom_fields"])
         self.assertTrue(all(len(c.args) == 1 and not c.kwargs for c in request.call_args_list))
         self.assertEqual(body["data"]["attributes"]["visibility"], "private_job")
         relations = body["data"]["relationships"]

@@ -7,6 +7,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 
 from .fields import filled
+from .job_mapping import EXTRA_CODES
 
 DIRECT = (
     ("Título", "title", "title"),
@@ -15,16 +16,6 @@ DIRECT = (
     ("Descripción", "description", "description"),
     ("Flujo", "workflow", "selected_hiring_workflow_id"),
 )
-PENDING = (
-    ("Empresa", "company", "company"),
-    ("Modalidad", "remoteType", "workplace_type"),
-    ("Salario mínimo", "salary_min", "compensation_minimum"),
-    ("Salario máximo", "salary_max", "compensation_maximum"),
-    ("Moneda", "salary_currency", "compensation_currency"),
-    ("Frecuencia", "salary_frequency", "compensation_frequency"),
-)
-
-
 def display(key, value):
     if not filled(value):
         return f"{key}\nSin dato"
@@ -53,6 +44,8 @@ def comparison(source, review):
          "key_responsibilities", "sin texto único en la requisición"),
     ):
         origin = display(key, source[key]) + "\n" + display("customField." + code, fields[code]["values"])
+        if key == "keyResponsibilities" and review["responsibilities_section"]:
+            origin = display("description → Responsibilities", review["responsibilities_section"])
         yield label, origin, display(target, attrs[target] or "Pendiente · " + reason)
 
     matches = review["structure_matches"]
@@ -60,16 +53,25 @@ def comparison(source, review):
     structure = next(result) if len(matches) == 1 else f"Pendiente · {len(matches)} coincidencias"
     for label, key in (("Departamento", "department"), ("Ubicación", "location")):
         yield label, display(key, source[key]), display("structure_link", structure)
-    for label, key, dest in PENDING:
-        yield label, display(key, source[key]), display(dest, "Fuera del piloto")
+    for dest, item in review["extra"].items():
+        origin = "\n".join(display(key, values[0] if len(values) == 1 else values)
+                           for key, values in item["inputs"].items())
+        yield item["label"], origin or display(item["paths"][0], None), display(dest, attrs.get(dest, item["reason"]))
+    for key in ("headcount_maximum_enabled", "external_benefits_header",
+                "external_skills_knowledge_expertise_header", "is_compensation_visible"):
+        if key in attrs:
+            yield key, "Regla del piloto", display(key, attrs[key])
     for code, field in fields.items():
-        if code in ("contract_type", "list_of_main_responsibilities"):
+        if code in EXTRA_CODES | {"contract_type", "list_of_main_responsibilities"}:
             continue
         key = "category" if code == "category" else "customField." + code
         target = f"custom_field_{field['proposed_id']}" if field["proposed_id"] else field["label"]
         status = {"missing": "Sin dato de origen", "conflict": "Conflicto en origen",
                   "review": "Pendiente de mapear"}.get(field["status"])
-        yield field["label"], display(key, field["values"]), display(target, status or field["values"][0])
+        result = field.get("converted", field.get("reason", status))
+        if code == "gross_annual_salary_local_currency" and field["values"]:
+            result = "Ver filas de salario mínimo y máximo"
+        yield field["label"], display(key, field["values"]), display(target, result)
 
 
 def export_comparison(path, source, review):

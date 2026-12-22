@@ -4,17 +4,19 @@ import json
 from datetime import datetime, timezone
 from http.client import HTTPException
 from uuid import uuid4
+import re
 
 from .compare import LABELS, load_jobs
 from .config import ROOT, settings
 from .fields import filled, norm
+from .job_mapping import EXTRA_CODES, EXTRA_KEYS, add_custom_fields, custom_catalog, extend_attributes
 from .job_report import export_comparison
 from .pilot import Client, Stop, catalog
 
 JOB_FIELDS = (
     "requisitionId", "eId", "jobState", "title", "description", "keyResponsibilities",
     "jobType", "postingType", "department", "location", "workflow", "category",
-    "company", "remoteType", "salary_min", "salary_max", "salary_currency", "salary_frequency",
+    *sorted(EXTRA_KEYS),
 )
 WORKFLOWS = {
     "general support": "support",
@@ -35,6 +37,13 @@ JOB_LABELS = {key: label for key, label in LABELS.items()
 JOB_LABELS["list_of_main_responsibilities"] = "Key responsibilities"
 
 
+JOB_LABELS.update({code: code.replace("_", " ") for code in sorted(EXTRA_CODES | {
+    "gross_annual_salary_local_currency", "gross_or_net", "function", "role_year",
+    "months_duration_if_not_permanent", "seo_keywords", "exclude_from_tth",
+    "exclude_from_live_and_ytd", "video_screen", "post_to_job_boards",
+})})
+
+
 def select_job(jobs, req):
     matches = [job for job in jobs.values() if str(job.get("requisitionId")) == req]
     if len(matches) != 1 or norm(matches[0].get("jobState")) != "open":
@@ -45,6 +54,10 @@ def select_job(jobs, req):
         {"fieldCode": item["fieldCode"], "value": item.get("value")}
         for item in job.get("customField") or [] if item.get("fieldCode") in JOB_LABELS
     ]
+    source["unmapped_keys"] = sorted(set(job) - set(JOB_FIELDS) - {"customField"})
+    source["unmapped_codes"] = sorted({item["fieldCode"] for item in job.get("customField") or []
+                                        if isinstance(item.get("fieldCode"), str)
+                                        and item["fieldCode"] not in JOB_LABELS})
     return source
 
 
@@ -62,22 +75,19 @@ def field_review(source):
             for code, items in values.items()}
 
 
-def add_internal_title(body, field):
-    values = field["values"]
-    if len(values) != 1 or not isinstance(values[0], str):
-        return
-    token = str(uuid4())
-    ref = {"type": "custom_attributes", "temp-id": token}
-    body["data"]["relationships"]["custom_attributes"] = {"data": [dict(ref, method="create")]}
-    body["included"] = [{
-        **ref, "attributes": {"text_value": values[0]},
-        "relationships": {"custom_field": {"data": {
-            "type": "custom_fields", "id": str(field["proposed_id"])}}},
-    }]
-    field["status"] = "preview only: confirm text type and ID"
+def description_duties(description):
+    """Extract only an explicitly headed responsibilities section, never the whole ad."""
+    if not isinstance(description, str):
+        return None
+    pattern = (r"<h([1-6])[^>]*>\s*(?:key |main |your )?responsibilities\s*:?\s*</h\1>"
+               r"\s*(.+?)(?=<h[1-6]\b|$)")
+    sections = re.findall(pattern, description, flags=re.I | re.S)
+    if len(sections) == 1 and filled(re.sub("<[^>]+>", "", sections[0][1])):
+        return sections[0][1].strip()
+    return None
 
 
-def build_preview(source, workflows, links):
+def build_preview(source, workflows, links, definitions=()):
     """Use department-scoped links. Never choose the first ambiguous match."""
     target = WORKFLOWS.get(norm(source["workflow"]))
     matches = [key for key, name in workflows.items() if norm(name) == target]
@@ -85,10 +95,19 @@ def build_preview(source, workflows, links):
     choices = {key: path for key, path in links.items()
                if location and location in {norm(part) for part in path.split(" / ")}}
     fields = field_review(source)
+    if len(choices) > 1:
+        hints = {norm(v) for key in ("site", "business_unit") for v in fields[key]["values"] if norm(v)}
+        refined = {key: path for key, path in choices.items()
+                   if hints and hints <= {norm(v) for v in path.split(" / ")}}
+        if refined:
+            choices = refined
     types = [source["jobType"], *fields["contract_type"]["values"]]
     hours = {HOURS[norm(value)] for value in types if norm(value) in HOURS}
     texts = [source["keyResponsibilities"], *fields["list_of_main_responsibilities"]["values"]]
     duties = {text.strip() for text in texts if isinstance(text, str) and filled(text)}
+    section = description_duties(source["description"]) if not duties else None
+    if section:
+        duties.add(section)
     attrs = {
         "status": "open", "visibility": "private_job",
         "selected_hiring_workflow_id": matches[0] if len(matches) == 1 else None,
@@ -106,7 +125,9 @@ def build_preview(source, workflows, links):
     if len(choices) != 1:
         blockers.append("structure_link")
     blockers.extend(code for code, field in fields.items() if field["status"] == "conflict")
+    extra = extend_attributes(source, fields, attrs)
     review = {
+        "extra": extra, "responsibilities_section": section,
         "proposed_attributes": attrs, "workflow_name": workflows.get(attrs["selected_hiring_workflow_id"]),
         "blockers": blockers, "workflow_matches": matches, "structure_matches": choices,
         "fields": fields, "review_required": "Check structure, visibility and custom fields before any write.",
@@ -114,7 +135,8 @@ def build_preview(source, workflows, links):
     link = {"type": "structure_links", "id": next(iter(choices), None)}
     body = {"data": {"type": "jobs", "attributes": attrs,
                      "relationships": {"structure_link": {"data": link}}}}
-    add_internal_title(body, fields["internal_job_title"])
+    add_custom_fields(body, fields, definitions)
+    review["proposed_custom_attributes"] = body.get("included", [])
     return review, None if blockers else body
 
 
@@ -133,7 +155,15 @@ def run(req, cfg, root):
     save(folder, "01_jobvite.json", source)
     client = Client(cfg["PINPOINT_SUBDOMAIN"], cfg["PINPOINT_API_KEY"])
     workflows, groups = catalog(client, folder, [source])
-    review, body = build_preview(source, workflows, groups[norm(source["department"])])
+    try:
+        definitions = custom_catalog(client)
+    except (Stop, HTTPException, OSError, ValueError):
+        print("Custom field catalog unavailable. See pending fields in Excel.")
+        definitions = []
+    review, body = build_preview(source, workflows, groups[norm(source["department"])], definitions)
+    review["catalog_job_fields"] = len(definitions)
+    print("Proposed attributes:", sum(v is not None for v in review["proposed_attributes"].values()),
+          "| custom:", len(review["proposed_custom_attributes"]))
     save(folder, "02_review.json", review)
     report = folder / "job_comparison.xlsx"
     export_comparison(report, source, review)
