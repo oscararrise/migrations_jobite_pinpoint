@@ -16,6 +16,43 @@ necesita JOBVITE_BASE_URL (api.jobvite.com por HTTPS), JOBVITE_API_KEY,
 JOBVITE_API_SECRET, PINPOINT_SUBDOMAIN=arrise y PINPOINT_API_KEY. El comando
 no abre SSH ni PostgreSQL y no procesa aplicaciones ni candidatos.
 
+### Tres vacantes públicas con Hiring Manager
+
+Este piloto solo usa Jobvite y Pinpoint. Selecciona hasta tres vacantes externas
+del lote de 199. El límite de tres es acumulado en la base SQLite local y también
+consume cupos del piloto público de diez. No recrea vacantes publicadas anteriormente.
+Los Recruiters quedan pendientes. Para usar exclusivamente cuentas existentes, ejecuta
+
+```powershell
+python -m ats.migrate_jobs --manager-3
+```
+
+Si ARRISE permite el aprovisionamiento directo y ha confirmado el tipo de cuenta,
+elige `employee` o `recruiter` en lugar de TIPO. El siguiente comando genera una
+vista previa sin escribir en Pinpoint.
+
+```powershell
+python -m ats.migrate_jobs --manager-3 --create-missing TIPO
+```
+
+Verifica los nombres y correos en `manager_review.json` y las vacantes en
+`public_review.html`. El tipo de usuario y la asignación a una vacante son
+conceptos distintos. Una cuenta local de Pinpoint no agrega a nadie a Entra,
+no configura SSO y no garantiza pertenencia al grupo de RR. HH. La API solo
+puede buscar cuentas visibles para la clave. No crees cuentas que ya estén
+en proceso de alta mediante SCIM.
+
+Para aplicar, usa el comando que imprime la vista previa, con el mismo tipo
+y el plan nuevo. El proceso revisa los dos dominios y detiene identidades ambiguas.
+Si falta una cuenta, usa nombre, apellido y correo de Jobvite con
+`send_invitation=false`. Comprueba la identidad devuelta antes de enviar
+la vacante como `open`, `external` y `notify=false`. Después verifica el
+Hiring Manager en Pinpoint antes de continuar con la siguiente.
+Si se produce un error después de crear una cuenta, esta puede permanecer
+sin vacante. Si falla la verificación, la vacante podría estar publicada.
+Concilia los IDs antes de repetir el proceso y conserva el registro SQLite.
+No compartas los JSON con información de empleados.
+
 ### Piloto público de hasta diez vacantes reales
 
 Desde la raíz del proyecto, ejecuta la consulta de solo lectura.

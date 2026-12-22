@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from http.client import HTTPException
 from uuid import uuid4
 
-from . import public_ten
+from . import manager_pilot, public_ten
 from .compare import load_jobs
 from .config import ROOT, settings
 from .fields import norm
@@ -412,7 +412,9 @@ def verify_result(client, base, remote, body):
     return checks
 
 
-def apply(client, chosen, folder, base, *, defer=False, public=False):
+def apply(client, chosen, folder, base, *, defer=False, public=False, managers=False, user_type=None):
+    if managers and (not public or not defer or len(chosen) > manager_pilot.LIMIT):
+        raise Stop("Invalid manager pilot")
     created = {}
     if public and (not defer or len(chosen) > public_ten.LIMIT):
         raise Stop("Invalid public batch")
@@ -440,7 +442,14 @@ def apply(client, chosen, folder, base, *, defer=False, public=False):
                     )
                 )
                 or row.get("deferred", False) != defer
-                or (defer and any(k in attrs for k in ROLES))
+                or (defer and not managers and any(k in attrs for k in ROLES))
+                or (
+                    managers
+                    and (
+                        not email(attrs.get(manager_pilot.FIELD))
+                        or "recruitment_manager_user_email" in attrs
+                    )
+                )
                 or (not defer and not all(email(attrs.get(k)) for k in ROLES))
             ):
                 raise Stop("Unsafe proposal " + req)
@@ -452,6 +461,13 @@ def apply(client, chosen, folder, base, *, defer=False, public=False):
                 raise Stop("Ledger changed. Review " + req)
             if public:
                 public_ten.reserve(db, eid, req)
+            if managers:
+                manager_pilot.reserve(db, eid, req)
+                manager_pilot.ensure(client, db, row["manager"], user_type)
+                if not db.in_transaction:
+                    db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT 1 FROM pilot WHERE marker=?", (eid,)).fetchone():
+                    raise Stop("Job reservation changed. Reconcile before continuing.")
             db.execute("INSERT INTO batch_checks VALUES (?, 0)", (eid,))
             remote = submit_once(client, db, eid, body)
             print("Created", req, "Pinpoint ID", remote, flush=True)
@@ -494,9 +510,21 @@ def main():
         action="store_true",
         help="Real open external jobs, up to ten in total. Includes --arrise-199 and --defer-owners.",
     )
+    selection.add_argument(
+        "--manager-3", action="store_true", help="Up to three public jobs with verified primary managers"
+    )
+    parser.add_argument(
+        "--create-missing",
+        choices=["employee", "recruiter"],
+        help="Explicit approved Pinpoint account type for missing managers",
+    )
     selection.add_argument("--req")
     selection.add_argument("--all-ready", action="store_true")
     args = parser.parse_args()
+    if args.create_missing and not args.manager_3:
+        parser.error("--create-missing requires --manager-3")
+    if args.manager_3:
+        args.public_10 = True
     if args.public_10:
         args.arrise_199 = True
         args.defer_owners = True
@@ -539,6 +567,11 @@ def main():
             raise Stop("Invalid private/job_overrides.json")
         if args.apply:
             prior = read(BATCH / args.plan / "plan.json")
+            if (
+                prior.get("manager_3", False) != args.manager_3
+                or prior.get("create_missing") != args.create_missing
+            ):
+                raise Stop("Manager pilot or account type changed. Run a new preview.")
             if prior.get("public_10", False) != args.public_10:
                 raise Stop("Wrong plan type. Generate a matching preview.")
             if prior.get("arrise_199") != args.arrise_199:
@@ -559,7 +592,7 @@ def main():
         stats = profile(jobs, included)
         print("Source profile:", json.dumps(stats, ensure_ascii=False))
         save(folder, "source_profile.json", stats)
-        if args.defer_owners:
+        if args.defer_owners and not args.manager_3:
             print("Both owners deferred. No user lookup or assignment.")
             save(
                 folder,
@@ -586,11 +619,27 @@ def main():
         ids = []
         if args.public_10:
             used = public_ten.reserved(BASE)
+            if args.manager_3:
+                manager_pilot.prepare(client, jobs, results, args.create_missing)
+                remaining = max(0, manager_pilot.LIMIT - len(manager_pilot.used(BASE)))
             if args.apply:
                 reviewed = public_ten.reviewed(prior, results, used)
                 ids = list(reviewed)
             else:
                 ids = public_ten.shortlist(results, used)
+            if args.manager_3:
+                if args.apply and len(ids) > remaining:
+                    raise Stop("Manager pilot limit reached")
+                ids = ids[:remaining]
+                save(folder, "manager_review.json", {k: results[k]["manager"] for k in ids})
+                for req in ids:
+                    manager = results[req]["manager"]
+                    print(
+                        "Hiring Manager | req",
+                        req,
+                        "|",
+                        "create " + manager["create"] if manager["create"] else "reuse verified account",
+                    )
             preview = {k: results[k] for k in ids}
             print("PUBLIC | open / external | selected:", len(ids), "| prior reservations:", len(used))
             public_ten.save_source(folder, preview, jobs)
@@ -601,6 +650,8 @@ def main():
             {
                 "pairs": pairs,
                 "public_10": args.public_10,
+                "manager_3": args.manager_3,
+                "create_missing": args.create_missing,
                 "public_ids": ids,
                 "defer_owners": args.defer_owners,
                 "arrise_199": args.arrise_199,
@@ -610,7 +661,7 @@ def main():
             },
         )
         summary = {
-            k: {name: v for name, v in row.items() if name not in {"payload", "approved"}}
+            k: {name: v for name, v in row.items() if name not in {"payload", "approved", "manager"}}
             for k, row in results.items()
         }
         save(folder, "summary.json", summary)
@@ -643,16 +694,30 @@ def main():
         if not args.apply:
             print("Preview only. Plan:", run)
             if args.public_10 and ids:
+                flag = "--manager-3" if args.manager_3 else "--public-10"
+                if args.create_missing:
+                    flag += " --create-missing " + args.create_missing
                 print(
                     "To publish these real vacancies:",
-                    "python -m ats.migrate_jobs --public-10 --apply arrise --plan",
+                    "python -m ats.migrate_jobs",
+                    flag,
+                    "--apply arrise --plan",
                     run,
                 )
             return
         chosen = selected(reviewed if args.public_10 else prior["results"], results, args.req)
         if not chosen:
             raise Stop("No new ready requisitions selected.")
-        apply(client, chosen, folder, BASE, defer=args.defer_owners, public=args.public_10)
+        apply(
+            client,
+            chosen,
+            folder,
+            BASE,
+            defer=args.defer_owners,
+            public=args.public_10,
+            managers=args.manager_3,
+            user_type=args.create_missing,
+        )
         print("Created and verified:", len(chosen))
     except (Stop, ValueError, RuntimeError, OSError, HTTPException, sqlite3.Error) as exc:
         parser.exit(1, str(exc) + "\n")

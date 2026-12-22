@@ -90,6 +90,7 @@ def reviewed(prior, current, used):
         if (
             old["state"] != "ready"
             or new["state"] != "ready"
+            or old.get("manager") != new.get("manager")
             or old.get("missing_fields") != new.get("missing_fields")
         ):
             raise Stop("Public selection changed for " + req)
@@ -112,6 +113,10 @@ th{background:#152b43;color:white}tr:nth-child(even){background:#f1f6fa}a{color:
 <table><tr><th>Jobvite</th><th>Title</th><th>Department / location</th><th>Workflow</th>
 <th>Openings</th><th>Pinpoint ID</th><th>Result</th><th>Fields for review</th></tr>"""
     ]
+    if any("manager" in row for row in chosen.values()):
+        doc[0] = doc[0].replace(
+            "Owner assignments deferred", "Primary hiring manager included · Recruiter deferred"
+        )
     for req, row in chosen.items():
         result = created.get(req, {})
         values = [
