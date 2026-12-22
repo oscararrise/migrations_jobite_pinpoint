@@ -259,3 +259,21 @@ proposal. Pay is hidden by default. Check the original range and units.
 A clearly labeled HTML responsibilities section can supply missing duties.
 Jobvite identifiers remain local because a Pinpoint requisition relationship
 must not be inferred from a Jobvite number. Treat local reports as confidential.
+
+## Public Malta pilot for Jobvite 7694 only
+
+Run `python -m ats.job_publish 7694 --hours full_time` for the public proposal
+if full-time is confirmed. Use `part_time` for a confirmed part-time role.
+Permanent alone does not determine hours. This command checks the source ID,
+title, posting type, Promotions department, site, business unit and workflow.
+It preserves the original title and location alternatives, moves the three
+HTML sections into separate job fields and uses Sliema, Malta for display.
+If the structure remains ambiguous, inspect the printed paths and pass
+`--structure ID` with the correct Sliema structure.
+
+Adding `--apply arrise` creates one open external job, skipping the usual
+approval workflow. The command does not create applications or users.
+Check the returned job ID and the public listing. Keep the local ledger
+under `private/public-job-arrise/`. A timeout or incomplete verification
+requires reconciliation in Pinpoint before another attempt. The ledger
+cannot coordinate simultaneous runs on different machines.

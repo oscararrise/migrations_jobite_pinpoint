@@ -27,6 +27,7 @@ def display(key, value):
 def comparison(source, review):
     attrs = review["proposed_attributes"]
     fields = review["fields"]
+    public = review.get("public_pilot", {})
     for label, key in (("Requisición", "requisitionId"), ("ID de origen", "eId")):
         yield label, display(key, source[key]), "Solo referencia local"
     for label, key, dest in DIRECT:
@@ -44,7 +45,11 @@ def comparison(source, review):
          "key_responsibilities", "sin texto único en la requisición"),
     ):
         origin = display(key, source[key]) + "\n" + display("customField." + code, fields[code]["values"])
-        if key == "keyResponsibilities" and review["responsibilities_section"]:
+        if key == "jobType" and public:
+            origin += "\nJornada indicada en la ejecución"
+        if target in public.get("sections", []):
+            origin = display("description → What you will do", attrs[target])
+        elif key == "keyResponsibilities" and review["responsibilities_section"]:
             origin = display("description → Responsibilities", review["responsibilities_section"])
         yield label, origin, display(target, attrs[target] or "Pendiente · " + reason)
 
@@ -56,6 +61,10 @@ def comparison(source, review):
     for dest, item in review["extra"].items():
         origin = "\n".join(display(key, values[0] if len(values) == 1 else values)
                            for key, values in item["inputs"].items())
+        if dest in public.get("sections", []):
+            origin = display("description → " + attrs["external_" + dest + "_header"], attrs[dest])
+        if public and dest in {"custom_country", "custom_town"}:
+            origin = display("location", source["location"])
         yield item["label"], origin or display(item["paths"][0], None), display(dest, attrs.get(dest, item["reason"]))
     for key in ("headcount_maximum_enabled", "external_benefits_header",
                 "external_skills_knowledge_expertise_header", "is_compensation_visible"):
@@ -69,6 +78,9 @@ def comparison(source, review):
         status = {"missing": "Sin dato de origen", "conflict": "Conflicto en origen",
                   "review": "Pendiente de mapear"}.get(field["status"])
         result = field.get("converted", field.get("reason", status))
+        if public and code == "business_unit" and "Commercial" in field["values"]:
+            target = "structure_link"
+            result = structure
         if code == "gross_annual_salary_local_currency" and field["values"]:
             result = "Ver filas de salario mínimo y máximo"
         yield field["label"], display(key, field["values"]), display(target, result)
