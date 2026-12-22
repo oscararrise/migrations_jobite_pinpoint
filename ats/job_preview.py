@@ -1,0 +1,152 @@
+"""Preview one open Jobvite requisition against Pinpoint catalogs (GET only)."""
+import argparse
+import json
+from datetime import datetime, timezone
+from http.client import HTTPException
+from uuid import uuid4
+
+from .compare import LABELS, load_jobs
+from .config import ROOT, settings
+from .fields import filled, norm
+from .pilot import Client, Stop, catalog
+
+JOB_FIELDS = (
+    "requisitionId", "eId", "jobState", "title", "description", "keyResponsibilities",
+    "jobType", "postingType", "department", "location", "workflow", "category",
+    "company", "remoteType", "salary_min", "salary_max", "salary_currency", "salary_frequency",
+)
+WORKFLOWS = {
+    "general support": "support",
+    "global support": "support",
+    "presenter shuffler": "game presenter shuffler",
+}
+HOURS = {"full time": "full_time", "part time": "part_time"}
+# Proposals from the ARRISE mapping sheet, not verified API field types.
+FIELD_IDS = {
+    "sub_department": 41428, "site": 44327, "internal_job_title": 45570,
+    "dealer__shuffler": 41995, "table_language": 41997, "reason": 41516,
+    "working_type_detail": 42008, "entity": 42009, "employment_type": 44332,
+    "req_benefits": 45201, "req_notice": 45202, "req_probation": 45203,
+    "req_probationnotice": 45204, "category": 44334,
+}
+JOB_LABELS = {key: label for key, label in LABELS.items()
+              if key not in {"candidate_ownership", "name_of_backfill_if_applicable"}}
+
+
+def select_job(jobs, req):
+    matches = [job for job in jobs.values() if str(job.get("requisitionId")) == req]
+    if len(matches) != 1 or norm(matches[0].get("jobState")) != "open":
+        raise Stop("Expected exactly one open requisition with this ID.")
+    job = matches[0]
+    source = {key: job.get(key) for key in JOB_FIELDS}
+    source["customField"] = [
+        {"fieldCode": item["fieldCode"], "value": item.get("value")}
+        for item in job.get("customField") or [] if item.get("fieldCode") in JOB_LABELS
+    ]
+    return source
+
+
+def field_review(source):
+    values = {code: [] for code in JOB_LABELS}
+    for item in source["customField"]:
+        bucket = values[item["fieldCode"]]
+        value = item["value"]
+        if filled(value) and value not in bucket:
+            bucket.append(value)
+    values["category"] = [source["category"]] if filled(source["category"]) else []
+    return {code: {"label": JOB_LABELS.get(code, "Website category"),
+                   "proposed_id": FIELD_IDS.get(code), "values": items,
+                   "status": "missing" if not items else "conflict" if len(items) > 1 else "review"}
+            for code, items in values.items()}
+
+
+def add_internal_title(body, field):
+    values = field["values"]
+    if len(values) != 1 or not isinstance(values[0], str):
+        return
+    token = str(uuid4())
+    ref = {"type": "custom_attributes", "temp-id": token}
+    body["data"]["relationships"]["custom_attributes"] = {"data": [dict(ref, method="create")]}
+    body["included"] = [{
+        **ref, "attributes": {"text_value": values[0]},
+        "relationships": {"custom_field": {"data": {
+            "type": "custom_fields", "id": str(field["proposed_id"])}}},
+    }]
+    field["status"] = "preview only: confirm text type and ID"
+
+
+def build_preview(source, workflows, links):
+    """Use department-scoped links. Never choose the first ambiguous match."""
+    target = WORKFLOWS.get(norm(source["workflow"]))
+    matches = [key for key, name in workflows.items() if norm(name) == target]
+    location = norm(source["location"])
+    choices = {key: path for key, path in links.items()
+               if location and location in {norm(part) for part in path.split(" / ")}}
+    attrs = {
+        "status": "open", "visibility": "private_job",
+        "selected_hiring_workflow_id": matches[0] if len(matches) == 1 else None,
+        "employment_type": HOURS.get(norm(source["jobType"])),
+        "external_key_responsibilities_header": "Key responsibilities",
+    }
+    for key, dest in (("title", "title"), ("description", "description"),
+                      ("keyResponsibilities", "key_responsibilities")):
+        value = source[key]
+        attrs[dest] = value.strip() if isinstance(value, str) and filled(value) else None
+    if attrs["title"]:
+        attrs["title"] = f"TEST - MIGRATION - {source['requisitionId']} - {attrs['title']}"
+
+    fields = field_review(source)
+    blockers = [key for key, value in attrs.items() if not value]
+    if len(choices) != 1:
+        blockers.append("structure_link")
+    blockers.extend(code for code, field in fields.items() if field["status"] == "conflict")
+    review = {
+        "blockers": blockers, "workflow_matches": matches, "structure_matches": choices,
+        "fields": fields, "review_required": "Check structure, visibility and custom fields before any write.",
+    }
+    if blockers:
+        return review, None
+    link = {"type": "structure_links", "id": next(iter(choices))}
+    body = {"data": {"type": "jobs", "attributes": attrs,
+                     "relationships": {"structure_link": {"data": link}}}}
+    add_internal_title(body, fields["internal_job_title"])
+    return review, body
+
+
+def save(folder, name, data):
+    (folder / name).write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def run(req, cfg, root):
+    if cfg["PINPOINT_SUBDOMAIN"] != "arrise":
+        raise Stop("Field IDs are scoped to the arrise tenant.")
+    source = select_job(load_jobs(cfg), req)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    folder = root / "private" / "job-preview" / f"{stamp}-{uuid4().hex[:8]}"
+    folder.mkdir(mode=0o700, parents=True)
+    print("Private output:", folder.resolve())
+    save(folder, "01_jobvite.json", source)
+    client = Client(cfg["PINPOINT_SUBDOMAIN"], cfg["PINPOINT_API_KEY"])
+    workflows, groups = catalog(client, folder, [source])
+    review, body = build_preview(source, workflows, groups[norm(source["department"])])
+    save(folder, "02_review.json", review)
+    if body is None:
+        raise Stop("Preview blocked: " + ", ".join(review["blockers"]))
+    save(folder, "03_pinpoint_preview.json", body)
+    print("Preview only. No job created.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("requisition_id")
+    args = parser.parse_args()
+    try:
+        cfg = settings("PINPOINT_SUBDOMAIN", "PINPOINT_API_KEY", "JOBVITE_BASE_URL",
+                       "JOBVITE_API_KEY", "JOBVITE_API_SECRET")
+        run(args.requisition_id, cfg, ROOT)
+    except (Stop, ValueError, RuntimeError, OSError, HTTPException) as exc:
+        parser.exit(1, f"{exc}\n")
+
+
+if __name__ == "__main__":
+    main()

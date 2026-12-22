@@ -223,3 +223,21 @@ updates or deletes jobs. A rejected request or unexpected response stops the run
 Keep the local SQLite ledger and use one machine. Do not retry an uncertain
 write until it has been reconciled in Pinpoint. This ledger cannot coordinate
 different computers. Remove test records manually after review.
+
+## Preview one open requisition
+
+Run `python -m ats.job_preview 7694` from the repository root with the existing
+Jobvite and Pinpoint settings. Replace 7694 with another open requisition ID.
+This command reads Jobvite jobs and Pinpoint catalogs only. It does not connect
+to PostgreSQL, create jobs or process applicants. The mapping targets arrise.
+
+Keep the timestamped directory under `private/job-preview/` local. It contains
+the selected source fields, catalog and field review. Missing required values,
+ambiguous matches or conflicting custom values block the preview. Check
+`02_review.json` for blockers or the console if catalog loading failed.
+
+When unblocked, inspect `03_pinpoint_preview.json`. The proposed job is open,
+private and prefixed for testing. Verify the full structure, workflow and
+custom field definitions. Only the internal title is proposed as a text
+attribute when present. Other custom values stay in the review. An open job
+can bypass sign-off. This command has no apply mode.
