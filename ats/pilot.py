@@ -81,7 +81,7 @@ class Client:
 
     def rows(self, route, *, included=None, **params):
         seen = set()
-        size = 1000 if route in ("structure_links", "departments") else 100
+        size = 1000 if route in ("structure_links", "departments") or "stats[total]" in params else 100
         limit = 5 if route in ("structure_links", "departments") else 100
         for number in range(1, limit + 1):
             query = urlencode({**params, "page[number]": number, "page[size]": size})
@@ -92,7 +92,7 @@ class Client:
             if not isinstance(rows, list):
                 raise Stop("Expected list response.")
             print(f"{route} | page {number} | {len(rows)} records", flush=True)
-            if not rows:
+            if not rows and "stats[total]" not in params:
                 return
             for row in rows:
                 key = str(row["id"])
@@ -100,6 +100,19 @@ class Client:
                     raise Stop("Repeated catalog ID. Check pagination.")
                 seen.add(key)
                 yield row
+            if "stats[total]" in params:
+                meta = body.get("meta") or {}
+                total = (meta.get("stats") or {}).get("total")
+                if isinstance(total, dict):
+                    total = total.get("count")
+                if str(total).isdigit():
+                    if len(seen) == int(total):
+                        return
+                    if not rows or len(seen) > int(total):
+                        raise Stop("Directorio incompleto o modificado durante la lectura.")
+                    continue
+                if not rows:
+                    return
             links = body.get("links") or {}
             if not links.get("next") and ("next" in links or len(rows) < size):
                 return

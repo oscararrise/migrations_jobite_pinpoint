@@ -85,7 +85,46 @@ def confirm_alias(people, attrs):
     return bool(employee_id and ids == {employee_id})
 
 
-def resolve_account(client, entry, people):
+def corporate_addresses(people, jobs):
+    """Use only other Jobvite contacts tied to the same Jobvite userId."""
+    ids = {str(p["userId"]) for p in people if p.get("userId")}
+    if len(ids) != 1:
+        return set()
+    result = set()
+    for job in jobs:
+        for key in ("primaryHiringManager", "primaryRecruiter", "hiringManagers", "recruiters"):
+            for contact in records(job.get(key)):
+                if str(contact.get("userId") or "") not in ids:
+                    continue
+                for field in ("email", "userName"):
+                    address = email(contact.get(field))
+                    if address and address.rsplit("@", 1)[1] in DOMAINS:
+                        result.add(address)
+    return result
+
+
+def accept_account(entry, people, matches, method):
+    if len(matches) != 1 or not matches[0].get("id"):
+        entry["reason"] = "Cuenta de Pinpoint ambigua"
+        return
+    user = matches[0]
+    attrs = user["attributes"]
+    candidate = email(attrs.get("email"))
+    if (attrs.get("active") is False or attrs.get("disabled") or attrs.get("deactivated_at")
+            or attrs.get("archived_at") or attrs.get("status") in {"disabled", "inactive", "archived"}):
+        entry["reason"] = "Cuenta inactiva"
+        return
+    ids = {str(p["employeeId"]).strip() for p in people if p.get("employeeId")}
+    if ids and attrs.get("employee_id") and ids != {str(attrs["employee_id"]).strip()}:
+        entry["reason"] = "ID de empleado incompatible"
+        return
+    if candidate != entry["email"] and not confirm_alias(people, attrs):
+        entry["reason"] = "Correo alternativo encontrado, identidad sin confirmar"
+        return
+    entry.update(user_id=str(user["id"]), destination_email=candidate, match=method, reason=None)
+
+
+def resolve_account(client, entry, people, directory=None):
     address = entry["email"]
     local, domain = address.rsplit("@", 1)
     candidates = [address]
@@ -96,26 +135,63 @@ def resolve_account(client, entry, people):
         matches = [u for u in client.rows("users", **{"filter[email]": candidate})
                    if email(u["attributes"].get("email")) == candidate]
         entry["lookups"].append({"email": candidate, "matches": len(matches)})
-        if not matches:
-            continue
-        if len(matches) != 1 or not matches[0].get("id"):
-            entry["reason"] = "Cuenta de Pinpoint ambigua"
+        if matches:
+            accept_account(entry, people, matches, "exact" if candidate == address else "verified_alias")
             return
-        attrs = matches[0]["attributes"]
-        if (attrs.get("active") is False or attrs.get("disabled") or attrs.get("deactivated_at")
-                or attrs.get("archived_at") or attrs.get("status") in {"disabled", "inactive", "archived"}):
-            entry["reason"] = "Cuenta inactiva"
-            return
-        if candidate != address and not confirm_alias(people, attrs):
-            entry["reason"] = "Dominio alternativo encontrado, identidad sin confirmar"
-            return
-        entry.update(user_id=str(matches[0]["id"]), destination_email=candidate,
-                     match="exact" if candidate == address else "verified_alias")
+    if directory is None:
+        entry["reason"] = "Sin coincidencias en las cuentas visibles de Pinpoint"
         return
-    entry["reason"] = "Sin coincidencias en las cuentas visibles de Pinpoint"
+    directory.resolve(entry, people, candidates)
 
 
-def assign_roles(client, job, review, require_manager=False, *, require_recruiter=False):
+class Directory:
+    """One paginated read per run. Never write the user directory to disk."""
+    def __init__(self, client, jobs, summary):
+        self.client = client
+        self.jobs = jobs
+        self.summary = summary
+        self.users = None
+
+    def resolve(self, entry, people, candidates):
+        if self.users is None:
+            self.users = list(self.client.rows("users", sort="id", **{"stats[total]": "count"}))
+            readable = sum(bool(email(u["attributes"].get("email"))) for u in self.users)
+            self.summary.update(visible=len(self.users), with_email=readable)
+            print("Pinpoint | cuentas visibles:", len(self.users), "| con correo:", readable)
+        if not self.users:
+            entry["reason"] = "Directorio vacío para esta clave. Revisar acceso a Users y tenant"
+            return
+        if not self.summary["with_email"]:
+            entry["reason"] = "El directorio no devuelve correos legibles"
+            return
+        aliases = corporate_addresses(people, self.jobs) | set(candidates[1:])
+        employee_ids = {str(p["employeeId"]).strip() for p in people if p.get("employeeId")}
+        exact, alternate, same_name = [], [], 0
+        for user in self.users:
+            attrs = user["attributes"]
+            addr = email(attrs.get("email"))
+            if not addr:
+                continue
+            if addr == entry["email"]:
+                exact.append(user)
+            elif addr in aliases or (str(attrs.get("employee_id") or "").strip() in employee_ids
+                                     and addr.rsplit("@", 1)[1] in DOMAINS):
+                alternate.append(user)
+            elif attrs.get("first_name") and attrs.get("last_name") and confirm_alias(people, attrs):
+                same_name += 1
+        entry["directory"] = dict(self.summary, exact=len(exact), alternate=len(alternate),
+                                  name_only=same_name)
+        if exact or alternate:
+            accept_account(entry, people, exact or alternate,
+                           "directory_exact" if exact else "directory_verified_alias")
+        elif same_name:
+            entry["reason"] = f"Nombre coincidente en {same_name} cuenta(s), sin correo o ID verificado"
+        else:
+            entry["reason"] = "Sin cuenta visible para esta identidad. Revisar aprovisionamiento SCIM y acceso HR"
+
+
+def assign_roles(client, job, review, require_manager=False, *, require_recruiter=False, jobs=None):
+    directory = Directory(client, jobs, review.setdefault("directory", {})) if jobs is not None else None
     review["roles"] = {}
     for dest, (primary, group, _) in ROLES.items():
         people, reason = primary_records(job, primary, group)
@@ -126,7 +202,7 @@ def assign_roles(client, job, review, require_manager=False, *, require_recruite
         if evidence.get("conflict"):
             entry["reason"] = evidence["conflict"]
         elif address:
-            resolve_account(client, entry, people)
+            resolve_account(client, entry, people, directory)
             if entry.get("destination_email"):
                 review["proposed_attributes"][dest] = entry["destination_email"]
         required = require_manager if primary == "primaryHiringManager" else require_recruiter

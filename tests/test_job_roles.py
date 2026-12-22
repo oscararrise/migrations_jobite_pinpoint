@@ -87,3 +87,64 @@ class JobRoleTests(TestCase):
                      self.review, True)
         self.assertFalse(self.review["proposed_attributes"])
         self.assertIn("ambigua", self.review["roles"]["hiring_manager_user_email"]["reason"])
+
+
+class DirectoryTests(TestCase):
+    def setUp(self):
+        self.job = dict(primaryHiringManager=dict(userId="A", firstName="Ana", lastName="Lee",
+                                                  userName="boss@arrise.com"),
+                        primaryRecruiterEmail="hr@arrise.com")
+        self.review = dict(blockers=[], proposed_attributes={})
+        self.client = Mock()
+        self.address = "hiring_manager_user_email"
+        self.users = [dict(id="1", attributes=dict(email="Boss@ARRISE.COM", first_name="Ana", last_name="Lee")),
+                      dict(id="2", attributes=dict(email="hr@arrise.com"))]
+        self.client.rows.side_effect = lambda route, **kw: [] if "filter[email]" in kw else self.users
+
+    def resolve(self, other=()):
+        assign_roles(self.client, self.job, self.review, True, require_recruiter=True, jobs=other)
+        return self.review["roles"][self.address]
+
+    def test_four_misses_then_one_directory_for_both_roles(self):
+        self.assertEqual(self.resolve()["match"], "directory_exact")
+        self.assertFalse(self.review["blockers"])
+        self.assertEqual(self.client.rows.call_count, 5)
+        self.assertEqual(self.review["proposed_attributes"]["recruitment_manager_user_email"], "hr@arrise.com")
+
+    def test_changed_mailbox_same_jobvite_id_and_matching_name(self):
+        self.users[0]["attributes"]["email"] = "new@arrise.com"
+        other = [dict(hiringManagers=[dict(userId="A", userName="new@arrise.com")])]
+        self.assertEqual(self.resolve(other)["destination_email"], "new@arrise.com")
+
+    def test_name_alone_does_not_assign(self):
+        self.users[0]["attributes"]["email"] = "new@arrise.com"
+        other = [dict(hiringManagers=[dict(userId="B", userName="new@arrise.com")])]
+        self.assertIn("Nombre coincidente", self.resolve(other)["reason"])
+        self.assertIn(self.address, self.review["blockers"])
+
+    def test_empty_directory(self):
+        self.users.clear()
+        self.assertIn("Directorio vacío", self.resolve()["reason"])
+        self.assertEqual(len(self.review["blockers"]), 2)
+
+    def test_hidden_emails(self):
+        self.users = [dict(id="3", attributes={})]
+        self.assertIn("correos legibles", self.resolve()["reason"])
+
+    def test_disabled_directory_account(self):
+        self.users[0]["attributes"]["disabled"] = True
+        self.assertIn("inactiva", self.resolve()["reason"])
+
+    def test_duplicate_directory_address(self):
+        self.users.append(dict(self.users[0], id="3"))
+        self.assertIn("ambigua", self.resolve()["reason"])
+
+    def test_directory_paging_and_count(self):
+        from ats.pilot import Client, Stop
+        client = Client("test", "dummy")
+        pages = [dict(data=[user], meta=dict(stats=dict(total=dict(count=2)))) for user in self.users]
+        client.request = Mock(side_effect=pages)
+        self.assertEqual(list(client.rows("users", **{"stats[total]": "count"})), self.users)
+        client.request = Mock(side_effect=[pages[0], dict(data=[], meta=pages[0]["meta"])])
+        with self.assertRaises(Stop):
+            list(client.rows("users", **{"stats[total]": "count"}))

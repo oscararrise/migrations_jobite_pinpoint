@@ -209,7 +209,8 @@ def main():
         review, body = prepare(source, flows, links, definitions, args.hours)
         resolve_workplace(client, review)
         review["postgresql"] = evidence
-        assign_roles(client, merged_job, review, require_manager=True, require_recruiter=True)
+        assign_roles(client, merged_job, review, require_manager=True, require_recruiter=True,
+                     jobs=jobs.values())
         if review["blockers"]:
             body = None
         if body is not None:

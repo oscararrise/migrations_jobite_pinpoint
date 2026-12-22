@@ -30,13 +30,16 @@ def saved_request(base, remote):
     return body
 
 
-def fetch_job(client, remote, expanded=True):
+def fetch_job(client, remote, expanded=True, *, owners=False):
     if not re.fullmatch(r"[0-9]+", remote):
         raise Stop("Expected a numeric job ID.")
     route = "jobs/" + remote
     if expanded:
         try:
-            return client.request(route + "?include=structure_link,custom_attributes,job_postings")
+            include = "structure_link,custom_attributes,job_postings"
+            if owners:
+                include += ",hiring_manager_user,recruitment_manager_user"
+            return client.request(route + "?include=" + include)
         except Stop:
             print("Expanded read unavailable. Checking core fields separately.")
     return client.request(route)
@@ -122,12 +125,20 @@ def public_listings(remote):
 
 def verify(client, base, remote):
     body = saved_request(base, remote)
-    response = fetch_job(client, remote)
+    response = fetch_job(client, remote, owners=bool(ROLES.keys() & body["data"]["attributes"].keys()))
     checks = compare(remote, body, response)
     for check in checks:
         dest = check["field"]
         if dest not in ROLES:
             continue
+        relation = dest.removesuffix("_email")
+        owner_id = related_id(response["data"], relation)
+        linked = [u for u in response.get("included") or []
+                  if u.get("type") == "users" and str(u.get("id")) == owner_id]
+        if len(linked) == 1 and (address := email(linked[0].get("attributes", {}).get("email"))):
+            check.update(received=address, state="Coincide" if address == email(check["sent"]) else "Diferente")
+            continue
+        check.update(received=None, state="No devuelto")
         try:
             users = list(client.rows("users", **{f"filter[{ROLES[dest][2]}]": remote}))
         except (Stop, HTTPException, OSError, ValueError):

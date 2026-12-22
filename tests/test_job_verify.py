@@ -72,3 +72,17 @@ class VerifyJobTests(unittest.TestCase):
         response.read.return_value = b'{"data":[{"id":"641122","title":"Test","url":"A"},{"id":42,"title":"Test","url":"B"}]}'
         self.assertEqual([x["url"] for x in public_listings("641122")], ["A"])
         conn.request.assert_called_once_with("GET", "/postings.json", headers={"Accept": "application/json"})
+
+
+class OwnerVerificationTests(unittest.TestCase):
+    def test_linked_user_takes_precedence_over_echoed_email(self):
+        client = Mock()
+        key = "hiring_manager_user_email"
+        body = dict(data=dict(attributes={key: "requested@example.org"}, relationships=dict(structure_link=ref("1"))))
+        client.request.return_value = dict(data=dict(id="42", type="jobs", attributes=body["data"]["attributes"],
+            relationships=dict(hiring_manager_user=ref("7"))),
+            included=[dict(type="users", id="7", attributes=dict(email="different@example.org"))])
+        with TemporaryDirectory() as tmp, patch("ats.job_verify.saved_request", return_value=body):
+            checks = verify(client, Path(tmp), "42")
+        self.assertEqual(next(r["state"] for r in checks if r["field"] == key), "Diferente")
+        client.rows.assert_not_called()

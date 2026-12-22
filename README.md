@@ -338,8 +338,7 @@ entry does not prove that the job is private. Do not republish to verify.
 The public command stores the complete Jobvite requisition locally in
 `00_jobvite_full.json`. Treat the folder as confidential. It resolves the
 primary hiring manager and recruiter by exact email against existing
-Pinpoint users. A missing or ambiguous hiring manager blocks publication.
-An unresolved supplied primary recruiter also blocks it. No user creation
+Pinpoint users. Both roles must resolve uniquely before publication. No user creation
 or visibility-list replacement is performed. Additional owners and unmatched
 source data stay in the local snapshot. The comparison identifies unmapped
 fields and the proposed primary owners.
@@ -348,8 +347,8 @@ After the operator removes the original test job 641122, the normal
 `python -m ats.job_publish 7694 --apply arrise` command checks for a 404
 and duplicate titles before retiring the old local marker. The command never
 deletes a job. A successful response for 641122, an access failure or an
-uncertain prior write prevents replacement. Verification queries users by
-job role to check the actual assignments.
+uncertain prior write prevents replacement. Verification checks the linked users on the job, falling back to users by
+job role when the relationships are unavailable.
 
 ### Corporate email migration
 
@@ -357,7 +356,12 @@ Role lookup checks the original email first. When there is no exact match
 it tries the same local part across arrise.com and arriselive.com only.
 A domain change requires a unique active-looking account plus matching full
 name or employee ID. Conflicting employee IDs or names prevent assignment.
-The console prints domain counts, while the private review and workbook
+When both email filters miss, job_publish reads the visible Pinpoint directory
+once per run, paging by ID. It compares normalized email addresses locally.
+A different corporate mailbox needs supporting evidence from the same
+Jobvite userId across open jobs or a matching employee ID plus the identity
+check above. A name alone never assigns an owner. No directory dump is saved.
+The console prints domain and directory counts, while the private review and workbook
 show the actual lookup addresses. Zero results only describe API-visible
 accounts. Review provisioning and access if neither domain matches.
 No accounts are created and no visibility lists are changed.
