@@ -3,7 +3,7 @@ from tempfile import TemporaryDirectory
 import unittest
 import sqlite3
 import json
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from ats.job_publish import prepare, publish, Stop, InvalidPayload, SOURCE_ID
 from ats.job_preview import select_job
@@ -122,3 +122,55 @@ class PublicJobTests(unittest.TestCase):
         self.client.request.assert_called_once()
         with sqlite3.connect(self.folder / "jobs.sqlite") as db:
             self.assertIn(":rejected:", db.execute("SELECT marker FROM pilot").fetchone()[0])
+
+    def test_exact_422_retry_without_board_flags(self):
+        run = "20261222T154915Z-73a7a3ae"
+        old = self.plan()
+        (self.folder / run).mkdir()
+        (self.folder / run / "03_pinpoint_preview.json").write_text(json.dumps(old))
+        with sqlite3.connect(self.folder / "jobs.sqlite") as db:
+            db.execute("CREATE TABLE pilot(marker TEXT PRIMARY KEY,payload TEXT,remote TEXT)")
+            db.execute("INSERT INTO pilot VALUES (?, ?, NULL)", (SOURCE_ID, json.dumps(old, sort_keys=True)))
+        with self.assertRaises(Stop):
+            publish(self.client, self.folder, old, run)
+        self.client.request.side_effect = [{"data": dict(old["data"], id="100")}] * 2
+        publish(self.client, self.folder, old, retry_422=run)
+        with self.assertRaises(Stop):
+            publish(self.client, self.folder, old, retry_422=run)
+        self.assertEqual(self.client.request.call_count, 2)
+
+    @patch("ats.pilot.HTTPSConnection")
+    def test_error_without_pointer_preserved(self, connection):
+        from ats.pilot import Client
+        client = Client("arrise", "private_key")
+        client.error_folder = self.folder
+        response = connection.return_value.getresponse.return_value
+        response.status = 422
+        response.getheader.return_value = "trace"
+        response.read.return_value = b'{"errors":[{"detail":"Invalid value private_key"}]}'
+        with self.assertRaises(InvalidPayload):
+            client.request("jobs", self.plan())
+        file = (self.folder / "04_pinpoint_error.json").read_text()
+        self.assertIn("Invalid value", file)
+        self.assertIn("trace", file)
+        self.assertNotIn("private_key", file)
+
+    def test_preflight_missing_and_invalid_custom(self):
+        from ats.job_validation import inspect_job
+        body = self.plan()
+        del body["data"]["attributes"]["description"]
+        body["data"]["relationships"]["custom_attributes"] = {"data": [{"temp-id": "1"}]}
+        catalog = [{"id": "8", "attributes": {"name": "Office", "required": True}}]
+        result = inspect_job(body, catalog)
+        self.assertEqual(result["required_not_sent"], {"8": "Office"})
+        self.assertEqual(len(result["issues"]), 2)
+
+    def test_error_shapes_and_unknown_outcomes(self):
+        from ats.job_validation import job_error
+        body = self.plan()
+        for raw, known in [(b'{"errors":{"base":["required"]}}', True),
+                           (b'{"error":"rejected"}', True), (b'{"message":"invalid"}', True),
+                           (b'', False), (b'unexpected', False), (b'{"data":{"id":"3"}}', False)]:
+            report, message, structured = job_error(raw, 422, None, body, "secret")
+            self.assertEqual(known, structured)
+            self.assertTrue(message)

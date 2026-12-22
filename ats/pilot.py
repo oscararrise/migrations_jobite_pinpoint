@@ -13,6 +13,7 @@ from .compare import load_jobs
 from .config import ROOT, settings
 from .db import connected, diagnosis
 from .fields import norm
+from .job_validation import job_error
 from .referrals import connection_settings
 
 
@@ -31,6 +32,7 @@ class Client:
         self.tenant = tenant
         self.host = tenant + ".pinpointhq.com"
         self.key = key
+        self.error_folder = None
 
     def request(self, route, payload=None):
         conn = HTTPSConnection(self.host, timeout=30)
@@ -43,6 +45,16 @@ class Client:
             raw = response.read()
             print(method, route.split("?")[0], "HTTP", response.status, flush=True)
             if response.status not in (200, 201):
+                if method == "POST" and route == "jobs" and self.error_folder is not None:
+                    report, message, structured = job_error(
+                        raw, response.status, response.getheader("X-Request-ID"), payload, self.key)
+                    path = self.error_folder / "04_pinpoint_error.json"
+                    path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+                    print("Pinpoint error:", message)
+                    print("Private diagnostic:", path)
+                    if structured and response.status in (400, 422):
+                        raise InvalidPayload(f"HTTP {response.status}: job rejected. See {path.name}")
+                    raise Stop("Unconfirmed job request. Inspect Pinpoint before retrying.")
                 try:
                     errors = json.loads(raw).get("errors", [])
                     pointers = [str(e.get("source", {}).get("pointer", "")) for e in errors]

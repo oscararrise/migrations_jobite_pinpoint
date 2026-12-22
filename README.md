@@ -299,3 +299,18 @@ RUN is the exact output directory name from the rejected attempt. Its saved
 payload must match the pending SQLite row and the remote duplicate check
 must pass. Keep the original folder and ledger. Never use this for timeouts.
 New field-specific 400/422 responses are archived without an automatic POST.
+
+### Diagnosing validation responses
+
+The public pilot checks required job attributes, structure, custom attribute
+types and temp-ID links before submission. The review lists required fields
+absent from the proposal for checking against department-specific rules.
+A POST error generates a private `04_pinpoint_error.json` with response details,
+request ID if provided and an index of submitted custom fields. Keep this file
+local. Response messages can include business data.
+
+Use `--retry-422 RUN` with `--apply arrise` only for a confirmed legacy POST jobs
+422 whose payload is still pending. The command matches that exact saved run,
+checks duplicates and submits once. Never use this for a timeout or unknown
+outcome. A structured rejection is archived. An ambiguous response remains
+locked for reconciliation. No fields are dropped on retry.
