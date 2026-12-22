@@ -1,8 +1,8 @@
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, patch
 
 from ats.job_roles import assign_roles
-from ats.job_source import enrich
+from ats.job_source import enrich, query, read_source
 
 
 class DatabaseOwnerTests(TestCase):
@@ -65,3 +65,34 @@ class DatabaseOwnerTests(TestCase):
         assign_roles(self.client, {}, review, require_manager=True, require_recruiter=True)
         self.assertCountEqual(review["blockers"], ["hiring_manager_user_email", "recruitment_manager_user_email"])
         self.client.rows.assert_not_called()
+
+    def test_referrals_query_uses_nested_job_without_requisition_column(self):
+        db = MagicMock()
+        db.execute.return_value = [("job_eid",), ("raw_payload",)]
+        cursor = db.cursor.return_value.__enter__.return_value
+        cursor.fetchall.return_value = [{"job_eid": "jobA", "job_fields": [
+            {"fieldCode": "entity", "value": "Company"}]}]
+        rows = query(db, "public", "7694", "jobA", "jobvite_applications")
+        stmt, params = cursor.execute.call_args.args
+        self.assertIn("{application,job}", stmt.as_string())
+        self.assertNotIn("requisition_id", stmt.as_string())
+        self.assertEqual(params, ["jobA"])
+        self.assertEqual(rows[0]["job_cf_entity"], "Company")
+
+    @patch("ats.job_source.read_table")
+    def test_referrals_connection_first(self, read):
+        cfg = dict(REF_MODE="direct", REF_DB_PORT="15433", REF_DB_NAME="ref",
+                   REF_DB_USER="reader", REF_DB_PASSWORD="test", DB_NAME="etl")
+        read.return_value = [self.row]
+        self.assertEqual(read_source(cfg, "7694", "jobA"), [self.row])
+        read.assert_called_once()
+        self.assertEqual(read.call_args.args[0]["DB_PORT"], "15433")
+        self.assertEqual(read.call_args.args[-1], "jobvite_applications")
+
+    @patch("ats.job_source.read_table")
+    def test_incomplete_referrals_also_reads_etl(self, read):
+        cfg = dict(REF_MODE="direct", REF_DB_PORT="15433", REF_DB_NAME="ref",
+                   REF_DB_USER="reader", REF_DB_PASSWORD="test", DB_NAME="etl")
+        read.side_effect = [[], [self.row]]
+        self.assertEqual(read_source(cfg, "7694", "jobA"), [self.row])
+        self.assertEqual(read.call_args.args[-1], "applications")

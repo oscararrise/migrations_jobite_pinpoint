@@ -186,7 +186,7 @@ def main():
                        "JOBVITE_API_KEY", "JOBVITE_API_SECRET")
         if cfg["PINPOINT_SUBDOMAIN"] != "arrise":
             raise Stop("Expected arrise tenant.")
-        snapshots = read_source(cfg, args.req)
+        snapshots = read_source(cfg, args.req, SOURCE_ID)
         jobs = load_jobs(cfg)
         select_job(jobs, args.req)
         if SOURCE_ID not in jobs:

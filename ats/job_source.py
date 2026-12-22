@@ -10,6 +10,7 @@ from .db import connected, diagnosis
 from .fields import filled
 from .job_roles import DOMAINS, ROLES, email, normalized_name, primary_records, role_source
 from .pilot import Stop
+from .referrals import connection_settings
 
 PREFIX = {"primaryHiringManager": "primary_hiring_manager", "primaryRecruiter": "primary_recruiter"}
 PERSON = {"user_id": "userId", "email": "email", "first_name": "firstName", "last_name": "lastName"}
@@ -17,35 +18,64 @@ JOB_CUSTOM = ("internal_job_title", "entity", "employment_type", "contract_type"
               "business_unit", "site", "sub_department", "country_for_hibob")
 
 
-def query(db, schema, req):
+def query(db, schema, req, job_eid, table):
     columns = {r[0] for r in db.execute(
-        "SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name='applications'",
-        (schema,))}
-    if not {"job_eid", "requisition_id"} <= columns:
-        raise Stop("Missing applications.job_eid or requisition_id. Check DB_SCHEMA and permissions.")
+        "SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s",
+        (schema, table))}
+    label = f"{schema}.{table}"
+    if not columns:
+        print(label, "| table not visible, check schema and SELECT privileges")
+        return []
+    if "job_eid" not in columns:
+        print(label, "| missing job_eid")
+        return []
+    print(label, "| filter: job_eid", "+ requisition_id" if "requisition_id" in columns else "")
     names = ["job_eid"] + ["job_cf_" + k for k in JOB_CUSTOM]
     names += [p + "_" + suffix for p in PREFIX.values() for suffix in PERSON]
     select = [sql.Identifier(k) for k in names if k in columns]
-    if "raw_application_json" in columns:
+    if "raw_payload" in columns:
+        job = sql.SQL("raw_payload::jsonb #> '{application,job}'")
+    elif "raw_application_json" in columns:
+        job = sql.SQL("raw_application_json::jsonb -> 'job'")
+    else:
+        job = None
+    if job is not None:
+        if "raw_payload" in columns:
+            select.append(sql.SQL("({}) -> 'customField' AS job_fields").format(job))
         for role in PREFIX:
             for field in ("email", "userName", "employeeId", "userId", "firstName", "lastName"):
-                select.append(sql.SQL("raw_application_json::jsonb #>> {} AS {}").format(
-                    sql.Literal("{job," + role + "," + field + "}"), sql.Identifier(role + "_" + field)))
-            select.append(sql.SQL("raw_application_json::jsonb #>> {} AS {}").format(
-                sql.Literal("{job," + role + "Email}"), sql.Identifier(role + "_direct")))
-    stmt = sql.SQL("SELECT DISTINCT {} FROM {} WHERE requisition_id = %s").format(
-        sql.SQL(", ").join(select), sql.Identifier(schema, "applications"))
+                select.append(sql.SQL("({}) #>> {} AS {}").format(
+                    job, sql.Literal("{" + role + "," + field + "}"), sql.Identifier(role + "_" + field)))
+            select.append(sql.SQL("({}) ->> {} AS {}").format(
+                job, sql.Literal(role + "Email"), sql.Identifier(role + "_direct")))
+    if len(select) == 1:
+        print(label, "| no supported job metadata columns")
+        return []
+    stmt = sql.SQL("SELECT DISTINCT {} FROM {} WHERE job_eid = %s").format(
+        sql.SQL(", ").join(select), sql.Identifier(schema, table))
+    params = [job_eid]
+    if "requisition_id" in columns:
+        stmt += sql.SQL(" AND (requisition_id = %s OR requisition_id IS NULL)")
+        params.append(str(req))
     with db.cursor(row_factory=dict_row) as cursor:
-        cursor.execute(stmt, (str(req),))
-        return cursor.fetchall()
+        cursor.execute(stmt, params)
+        rows = cursor.fetchall()
+    for row in rows:
+        fields = row.pop("job_fields", None)
+        if isinstance(fields, list):
+            for field in fields:
+                if isinstance(field, dict) and field.get("fieldCode") in JOB_CUSTOM and filled(field.get("value")):
+                    row.setdefault("job_cf_" + field["fieldCode"], field["value"])
+    return rows
 
 
-def read_source(cfg, req):
+def read_table(cfg, req, job_eid, table):
     keys = ("DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_SCHEMA")
     missing = [k for k in keys if not cfg.get(k)]
     if missing:
         raise Stop("Missing PostgreSQL settings: " + ", ".join(missing))
-    tunnel = connected(cfg) if cfg.get("SSH_HOST") else nullcontext(cfg["DB_PORT"])
+    use_ssh = cfg.get("SSH_HOST") and cfg.get("MODE") != "direct"
+    tunnel = connected(cfg) if use_ssh else nullcontext(cfg["DB_PORT"])
     try:
         with tunnel as port:
             with psycopg.connect(host="127.0.0.1", hostaddr="127.0.0.1", port=port,
@@ -54,11 +84,26 @@ def read_source(cfg, req):
                                  "-c statement_timeout=60000") as db:
                 if db.execute("SHOW transaction_read_only").fetchone()[0] != "on":
                     raise Stop("Read-only PostgreSQL session required.")
-                rows = query(db, cfg["DB_SCHEMA"], req)
+                rows = query(db, cfg["DB_SCHEMA"], req, job_eid, table)
     except psycopg.Error as error:
         raise Stop(diagnosis(error)) from error
     print("PostgreSQL | req", req, "| distinct job snapshots:", len(rows))
+    for row in rows:
+        row["_table"] = f"{cfg['DB_SCHEMA']}.{table}"
     return rows
+
+
+def read_source(cfg, req, job_eid):
+    if cfg.get("REF_MODE"):
+        ref = dict(connection_settings(cfg), DB_SCHEMA="public")
+        rows = read_table(ref, req, job_eid, "jobvite_applications")
+        if rows and all(any(email(person(row, role).get("email")) for row in rows) for role in PREFIX):
+            return rows
+        if not cfg.get("DB_NAME"):
+            return rows
+        print("Incomplete referrals data. Checking the Jobvite ETL.")
+        return rows + read_table(cfg, req, job_eid, "applications")
+    return read_table(cfg, req, job_eid, "applications")
 
 
 def person(row, role):
@@ -137,7 +182,8 @@ def reconcile_owner(job, rows, role, group):
 def enrich(raw, snapshots):
     job = deepcopy(raw)
     rows = [r for r in snapshots if str(r["job_eid"]).strip() == raw["eId"].strip()]
-    audit = {"matched_snapshots": len(rows), "owners": {}, "filled": [], "conflicts": []}
+    audit = {"tables": sorted({r["_table"] for r in rows if "_table" in r}),
+             "matched_snapshots": len(rows), "owners": {}, "filled": [], "conflicts": []}
     for role, group, _ in ROLES.values():
         entry = reconcile_owner(job, rows, role, group)
         audit["owners"][role] = entry
