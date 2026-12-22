@@ -12,6 +12,9 @@ from ats.structure import resolve
 
 class PublicJobTests(unittest.TestCase):
     def setUp(self):
+        feed = patch("ats.job_verify.public_listings", return_value=[])
+        feed.start()
+        self.addCleanup(feed.stop)
         self.html = ("<h4>About the role</h4>Malta or remote<h4>What you will do</h4><p>Lead</p>"
                      "<h4>What you bring</h4>Skills<h4>What we offer</h4>Benefits<h4>About us</h4>Team")
         job = dict(requisitionId="7694", eId="o0JUAfwX", jobState="Open", postingType="External",
@@ -70,7 +73,7 @@ class PublicJobTests(unittest.TestCase):
         publish(self.client, self.folder, body)
         with self.assertRaises(Stop):
             publish(self.client, self.folder, self.plan())
-        self.assertEqual([x.args[0] for x in self.client.request.call_args_list], ["jobs", "jobs/99"])
+        self.assertEqual([x.args[0] for x in self.client.request.call_args_list], ["jobs", "jobs/99?include=structure_link,custom_attributes,job_postings"])
 
     def test_ambiguous_network(self):
         self.client.request.side_effect = TimeoutError
@@ -187,10 +190,28 @@ class PublicJobTests(unittest.TestCase):
         with self.assertRaises(InvalidPayload):
             publish(self.client, self.folder, body)
         review, corrected = prepare(self.source, {"26930": "Support"}, self.links, [], "full_time")
-        self.client.rows.return_value = [{"attributes": {"workplace_type": "in_office"}}]
+        self.client.rows.return_value = []
         resolve_workplace(self.client, review)
-        self.assertEqual(corrected["data"]["attributes"], dict(attrs, workplace_type="in_office"))
+        self.assertEqual(corrected["data"]["attributes"], dict(attrs, workplace_type="onsite"))
         self.client.rows.return_value = []
         self.client.request.side_effect = [{"data": dict(corrected["data"], id="108")}] * 2
         publish(self.client, self.folder, corrected)
         self.assertEqual(self.client.request.call_count, 3)
+
+    def test_recreate_only_after_prior_404_and_verify_assignment(self):
+        from ats.pilot import JobNotFound
+        first = self.plan()
+        with sqlite3.connect(self.folder / "jobs.sqlite") as db:
+            db.execute("CREATE TABLE pilot(marker TEXT PRIMARY KEY,payload TEXT,remote TEXT)")
+            db.execute("INSERT INTO pilot VALUES (?, ?, '641122')", (SOURCE_ID, json.dumps(first)))
+        updated = self.plan()
+        updated["data"]["attributes"]["hiring_manager_user_email"] = "manager@example.org"
+        self.client.request.return_value = {"data": dict(first["data"], id="641122")}
+        with self.assertRaisesRegex(Stop, "still exists"):
+            publish(self.client, self.folder, updated)
+        self.client.request.side_effect = [JobNotFound("404")] + [{"data": dict(updated["data"], id="99")}] * 2
+        self.client.rows.side_effect = [[], [{"attributes": {"email": "manager@example.org"}}]]
+        publish(self.client, self.folder, updated)
+        self.client.rows.assert_called_with("users", **{"filter[hiring_manager_job_id]": "99"})
+        with sqlite3.connect(self.folder / "jobs.sqlite") as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM pilot").fetchone()[0], 2)

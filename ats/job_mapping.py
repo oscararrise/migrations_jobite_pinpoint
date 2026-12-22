@@ -39,6 +39,12 @@ def resolve_workplace(client, review):
     field = review["extra"]["workplace_type"]
     if field.get("canonical") != "onsite":
         return
+    # ARRISE returned onsite on GET and accepted it on POST for job 641122.
+    if client.tenant == "arrise":
+        review["proposed_attributes"]["workplace_type"] = "onsite"
+        field.update(reason=None, verified_tenant="arrise")
+        print("workplace_type: On site -> onsite")
+        return
     observed = set()
     for row in client.rows("jobs", **{"fields[jobs]": "workplace_type"}):
         value = row["attributes"].get("workplace_type")

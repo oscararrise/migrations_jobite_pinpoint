@@ -21,6 +21,10 @@ class Stop(Exception):
     pass
 
 
+class JobNotFound(Stop):
+    """Authenticated GET for one specific job returned HTTP 404."""
+
+
 class InvalidPayload(Stop):
     """Pinpoint explicitly rejected a POST with field-level validation errors."""
 
@@ -44,6 +48,8 @@ class Client:
             response = conn.getresponse()
             raw = response.read()
             print(method, route.split("?")[0], "HTTP", response.status, flush=True)
+            if method == "GET" and response.status == 404 and re.fullmatch(r"jobs/[0-9]+", route):
+                raise JobNotFound("Job not found: " + route)
             if response.status not in (200, 201):
                 if method == "POST" and route == "jobs" and self.error_folder is not None:
                     report, message, structured = job_error(

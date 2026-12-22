@@ -315,10 +315,38 @@ checks duplicates and submits once. Never use this for a timeout or unknown
 outcome. A structured rejection is archived. An ambiguous response remains
 locked for reconciliation. No fields are dropped on retry.
 
-For onsite roles both preview and publication inspect the destination's
-workplace values via GET jobs. The rejected spelling `on_site` is never
+ARRISE uses the verified `onsite` spelling even when the jobs list is empty. The rejected spelling `on_site` is never
 proposed. If there is no unique observed onsite equivalent, the optional
 attribute stays out of the request and remains pending in the workbook.
 Inspect the returned workplace setting after creation. For a structured
 422 already archived by this client, rerun the normal apply command after
 correcting the cause, without legacy retry flags.
+
+### Verify an existing public job
+
+Run `python -m ats.job_verify 641122` using the Pinpoint job ID, on the
+machine that created it. This reads the original POST from the local SQLite
+ledger in read-only mode and uses GET only. No Jobvite access is needed.
+The comparison under `private/public-job-arrise/verification/<id>/` distinguishes
+absent response fields from mismatched values. Public listings are checked
+independently by job ID in the unauthenticated careers feed. A missing feed
+entry does not prove that the job is private. Do not republish to verify.
+
+
+### Recreate the 7694 pilot with job owners
+
+The public command stores the complete Jobvite requisition locally in
+`00_jobvite_full.json`. Treat the folder as confidential. It resolves the
+primary hiring manager and recruiter by exact email against existing
+Pinpoint users. A missing or ambiguous hiring manager blocks publication.
+An unresolved supplied primary recruiter also blocks it. No user creation
+or visibility-list replacement is performed. Additional owners and unmatched
+source data stay in the local snapshot. The comparison identifies unmapped
+fields and the proposed primary owners.
+
+After the operator removes the original test job 641122, the normal
+`python -m ats.job_publish 7694 --apply arrise` command checks for a 404
+and duplicate titles before retiring the old local marker. The command never
+deletes a job. A successful response for 641122, an access failure or an
+uncertain prior write prevents replacement. Verification queries users by
+job role to check the actual assignments.

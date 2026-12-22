@@ -11,6 +11,7 @@ from .config import ROOT, settings
 from .fields import filled, norm
 from .job_mapping import EXTRA_CODES, EXTRA_KEYS, add_custom_fields, custom_catalog, extend_attributes, resolve_workplace
 from .job_report import export_comparison
+from .job_roles import assign_roles
 from .pilot import Client, Stop, catalog
 from .structure import ID_KEYS, SUBSIDIARY_KEYS, company_evidence, resolve
 
@@ -32,9 +33,9 @@ FIELD_IDS = {
     "working_type_detail": 42008, "entity": 42009, "employment_type": 44332,
     "req_benefits": 45201, "req_notice": 45202, "req_probation": 45203,
     "req_probationnotice": 45204, "category": 44334,
+    "candidate_ownership": 43036, "name_of_backfill_if_applicable": 41517,
 }
-JOB_LABELS = {key: label for key, label in LABELS.items()
-              if key not in {"candidate_ownership", "name_of_backfill_if_applicable"}}
+JOB_LABELS = dict(LABELS)
 JOB_LABELS["list_of_main_responsibilities"] = "Key responsibilities"
 
 
@@ -56,7 +57,9 @@ def select_job(jobs, req):
         {"fieldCode": item["fieldCode"], "value": item.get("value")}
         for item in job.get("customField") or [] if item.get("fieldCode") in JOB_LABELS
     ]
-    source["unmapped_keys"] = sorted(set(job) - set(JOB_FIELDS) - set(SUBSIDIARY_KEYS + ID_KEYS) - {"customField"})
+    handled = {"customField", "primaryHiringManager", "primaryHiringManagerEmail",
+               "primaryRecruiter", "primaryRecruiterEmail"}
+    source["unmapped_keys"] = sorted(set(job) - set(JOB_FIELDS) - set(SUBSIDIARY_KEYS + ID_KEYS) - handled)
     source["unmapped_codes"] = sorted({item["fieldCode"] for item in job.get("customField") or []
                                         if isinstance(item.get("fieldCode"), str)
                                         and item["fieldCode"] not in JOB_LABELS})
@@ -143,7 +146,8 @@ def save(folder, name, data):
 def run(req, cfg, root):
     if cfg["PINPOINT_SUBDOMAIN"] != "arrise":
         raise Stop("Field IDs are scoped to the arrise tenant.")
-    source = select_job(load_jobs(cfg), req)
+    jobs = load_jobs(cfg)
+    source = select_job(jobs, req)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     folder = root / "private" / "job-preview" / f"{stamp}-{uuid4().hex[:8]}"
     folder.mkdir(mode=0o700, parents=True)
@@ -158,6 +162,9 @@ def run(req, cfg, root):
         definitions = []
     review, body = build_preview(source, workflows, groups[norm(source["department"])], definitions)
     resolve_workplace(client, review)
+    assign_roles(client, jobs[source["eId"].strip()], review)
+    if review["blockers"]:
+        body = None
     review["catalog_job_fields"] = len(definitions)
     print("Proposed attributes:", sum(v is not None for v in review["proposed_attributes"].values()),
           "| custom:", len(review["proposed_custom_attributes"]))

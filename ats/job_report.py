@@ -30,6 +30,12 @@ def comparison(source, review):
     public = review.get("public_pilot", {})
     for label, key in (("Requisición", "requisitionId"), ("ID de origen", "eId")):
         yield label, display(key, source[key]), "Solo referencia local"
+    for dest, role in review.get("roles", {}).items():
+        yield role["source"], display(role["source"], role["email"]), display(dest, role["reason"] or attrs[dest])
+    for key in source.get("unmapped_keys", []):
+        yield key, key, "Pendiente · sin equivalencia confirmada"
+    for code in source.get("unmapped_codes", []):
+        yield code, "customField." + code, "Pendiente · sin equivalencia confirmada"
     for label, key, dest in DIRECT:
         value = attrs[dest]
         if dest == "selected_hiring_workflow_id" and value:
@@ -97,7 +103,7 @@ def export_comparison(path, source, review):
     export_table(path, title, comparison(source, review))
 
 
-def export_table(path, title, rows):
+def export_table(path, title, rows, *, headers=("Dato", "En Jobvite", "En Pinpoint")):
     book = Workbook()
     sheet = book.active
     sheet.title = "Requisición"
@@ -106,7 +112,7 @@ def export_table(path, title, rows):
     for col, width in zip("ABC", (30, 65, 65)):
         sheet.column_dimensions[col].width = width
     sheet.merge_cells("A1:C1")
-    sheet.append(["Dato", "En Jobvite", "En Pinpoint"])
+    sheet.append(list(headers))
     sheet["A1"] = title
     for row in rows:
         # Split long descriptions instead of silently truncating Excel cells.

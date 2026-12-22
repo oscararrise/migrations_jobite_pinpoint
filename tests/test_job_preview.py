@@ -14,7 +14,7 @@ class JobPreviewTests(unittest.TestCase):
                         title="Specialist", description="Description", keyResponsibilities="Plan",
                         hiringManagers=["private"], customField=[
                             dict(fieldCode="internal_job_title", value="Internal"),
-                            dict(fieldCode="candidate_ownership", value="private")])
+                            dict(fieldCode="candidate_ownership", value="Requisition")])
         self.jobs = {"A": self.job}
 
     def preview(self, **changes):
@@ -58,6 +58,7 @@ class JobPreviewTests(unittest.TestCase):
     @patch("ats.pilot.Client.request")
     @patch("ats.job_preview.load_jobs")
     def test_read_only_end_to_end(self, load, request):
+        self.job["primaryHiringManagerEmail"] = "boss@example.org"
         load.return_value = self.jobs
         request.side_effect = [
             {"data": [{"id": "1", "attributes": {"name": "Support"}}]},
@@ -65,6 +66,7 @@ class JobPreviewTests(unittest.TestCase):
             {"data": [{"id": "3", "attributes": {"names": ["ARRISE", "London", "Promotions"]}}]},
             {"data": [{"id": "45570", "attributes": {"name": "Internal job title",
                        "resource_type": "job", "field_type": "text"}}]},
+            {"data": [{"id": "8", "attributes": {"email": "boss@example.org"}}]},
         ]
         with TemporaryDirectory() as tmp:
             run("7694", {"PINPOINT_SUBDOMAIN": "arrise", "PINPOINT_API_KEY": "test"}, Path(tmp))
@@ -72,9 +74,10 @@ class JobPreviewTests(unittest.TestCase):
             self.assertNotIn("private", (folder / "01_jobvite.json").read_text())
             body = json.loads((folder / "03_pinpoint_preview.json").read_text())
         self.assertEqual([call.args[0].split("?")[0] for call in request.call_args_list],
-                         ["hiring_workflows", "departments", "structure_links", "custom_fields"])
+                         ["hiring_workflows", "departments", "structure_links", "custom_fields", "users"])
         self.assertTrue(all(len(c.args) == 1 and not c.kwargs for c in request.call_args_list))
         self.assertEqual(body["data"]["attributes"]["visibility"], "private_job")
+        self.assertEqual(body["data"]["attributes"]["hiring_manager_user_email"], "boss@example.org")
         relations = body["data"]["relationships"]
         self.assertEqual(relations["structure_link"]["data"]["id"], "3")
         self.assertEqual(relations["custom_attributes"]["data"][0]["temp-id"],

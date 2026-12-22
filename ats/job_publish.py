@@ -13,8 +13,10 @@ from .fields import norm
 from .job_mapping import custom_catalog, resolve_workplace
 from .job_preview import build_preview, save, select_job
 from .job_report import export_comparison
+from .job_roles import ROLES, assign_roles
 from .job_validation import inspect_job
-from .pilot import Client, InvalidPayload, Stop, catalog, submit_once
+from .job_verify import CORE, verify
+from .pilot import Client, InvalidPayload, JobNotFound, Stop, catalog, submit_once
 
 REQ = "7694"
 SOURCE_ID = "o0JUAfwX"
@@ -131,6 +133,13 @@ def publish(client, folder, body, retry_rejected=None, *, retry_422=None):
         run = retry_422 or retry_rejected
         if run:
             rejected_payload(folder, run, previous, 422 if retry_422 else 400)
+        elif previous and previous[1] == "641122" and attrs.get("hiring_manager_user_email"):
+            try:
+                client.request("jobs/641122")
+            except JobNotFound:
+                print("Prior job 641122 returned 404. Checking for duplicates.")
+            else:
+                raise Stop("641122 still exists. No new job created.")
         elif previous:
             raise Stop("Previous attempt. Reconcile before retrying. ID: " + str(previous[1]))
         for job in client.rows("jobs", **{"filter[visibility]": "external,internal,private_job",
@@ -140,6 +149,11 @@ def publish(client, folder, body, retry_rejected=None, *, retry_422=None):
                 raise Stop("Possible duplicate in Pinpoint. Review job " + str(job["id"]))
         if run:
             archive_rejection(db, previous[0], run)
+        elif previous:
+            changed = db.execute("UPDATE pilot SET marker=? WHERE marker=? AND remote=? AND payload=?",
+                                 (SOURCE_ID + ":retired:641122", SOURCE_ID, "641122", previous[0]))
+            if changed.rowcount != 1:
+                raise Stop("Ledger changed. No new submission.")
         try:
             remote = submit_once(client, db, SOURCE_ID, body)
         except InvalidPayload as exc:
@@ -147,17 +161,10 @@ def publish(client, folder, body, retry_rejected=None, *, retry_422=None):
             db.commit()
             raise
     print("Created Pinpoint job ID:", remote)
-    job = client.request("jobs/" + remote)["data"]
-    actual = job["attributes"]
-    link = job.get("relationships", {}).get("structure_link", {}).get("data") or {}
-    expected = body["data"]["relationships"]["structure_link"]["data"]["id"]
-    if (str(job["id"]) != remote or str(link.get("id")) != expected
-            or any(actual.get(k) != attrs[k] for k in ("title", "status", "visibility"))):
-        raise Stop("Created, verification incomplete. Do not retry. Check ID " + remote)
-    print("Verified open external job and structure:", remote, expected)
-    print("workplace_type returned:", actual.get("workplace_type"))
-    if attrs.get("workplace_type") != actual.get("workplace_type"):
-        print("Check workplace_type in Pinpoint for existing job", remote, "Do not repost.")
+    print("Created. Do not repost. Read-only check: python -m ats.job_verify", remote)
+    checks = verify(client, folder, remote)
+    if any(row["state"] != "Coincide" for row in checks if row["field"] in (*CORE, *ROLES)):
+        raise Stop("Created. Review the field results above for " + remote + ". Do not repost.")
 
 
 def main():
@@ -178,12 +185,15 @@ def main():
                        "JOBVITE_API_KEY", "JOBVITE_API_SECRET")
         if cfg["PINPOINT_SUBDOMAIN"] != "arrise":
             raise Stop("Expected arrise tenant.")
-        source = select_job(load_jobs(cfg), args.req)
+        jobs = load_jobs(cfg)
+        source = select_job(jobs, args.req)
+        raw_job = jobs[SOURCE_ID]
         validate_source(source)
         base = ROOT / "private" / "public-job-arrise"
         folder = base / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid4().hex[:8])
         folder.mkdir(parents=True, mode=0o700)
         print("Output:", folder)
+        save(folder, "00_jobvite_full.json", raw_job)
         save(folder, "01_jobvite.json", source)
         client = Client("arrise", cfg["PINPOINT_API_KEY"])
         flows, groups = catalog(client, folder, [source])
@@ -191,6 +201,9 @@ def main():
         definitions = custom_catalog(client)
         review, body = prepare(source, flows, links, definitions, args.hours)
         resolve_workplace(client, review)
+        assign_roles(client, raw_job, review, require_manager=True)
+        if review["blockers"]:
+            body = None
         if body is not None:
             validation = inspect_job(body, definitions)
             review["validation"] = validation
