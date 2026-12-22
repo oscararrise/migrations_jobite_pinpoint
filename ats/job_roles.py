@@ -115,18 +115,23 @@ def resolve_account(client, entry, people):
     entry["reason"] = "Sin coincidencias en las cuentas visibles de Pinpoint"
 
 
-def assign_roles(client, job, review, require_manager=False):
+def assign_roles(client, job, review, require_manager=False, *, require_recruiter=False):
     review["roles"] = {}
     for dest, (primary, group, _) in ROLES.items():
         people, reason = primary_records(job, primary, group)
         address, reason = primary_address(people, reason)
         entry = review["roles"][dest] = dict(source=primary, email=address, reason=reason)
-        if address:
+        evidence = review.get("postgresql", {}).get("owners", {}).get(primary, {})
+        entry["origin"] = evidence.get("source", "Jobvite API")
+        if evidence.get("conflict"):
+            entry["reason"] = evidence["conflict"]
+        elif address:
             resolve_account(client, entry, people)
             if entry.get("destination_email"):
                 review["proposed_attributes"][dest] = entry["destination_email"]
-        if require_manager and entry["reason"] and (dest == "hiring_manager_user_email" or
-                                                   entry["reason"] != "Sin dato de origen"):
+        required = require_manager if primary == "primaryHiringManager" else require_recruiter
+        unresolved = require_manager and entry["reason"] != "Sin dato de origen"
+        if entry["reason"] and (required or unresolved):
             review["blockers"].append(dest)
         domains = [item["email"].rsplit("@", 1)[1] + "=" + str(item["matches"])
                    for item in entry.get("lookups", [])]

@@ -34,7 +34,12 @@ def comparison(source, review):
         result = role["reason"] or attrs[dest]
         if role["reason"] and role.get("lookups"):
             result += "\n" + "\n".join(f"{r['email']} · {r['matches']}" for r in role["lookups"])
-        yield role["source"], display(role["source"], role["email"]), display(dest, result)
+        origin = display(role["source"], role["email"])
+        evidence = review.get("postgresql", {}).get("owners", {}).get(role["source"])
+        if evidence:
+            origin = display("PostgreSQL", evidence["db_emails"]) + "\n" + display("API", evidence["api_email"])
+            origin += "\nFuente: " + role["origin"]
+        yield role["source"], origin, display(dest, result)
     for key in source.get("unmapped_keys", []):
         yield key, key, "Pendiente · sin equivalencia confirmada"
     for code in source.get("unmapped_codes", []):
@@ -88,6 +93,8 @@ def comparison(source, review):
         if code in EXTRA_CODES | {"contract_type", "list_of_main_responsibilities"}:
             continue
         key = "category" if code == "category" else "customField." + code
+        if "job_cf_" + code in review.get("postgresql", {}).get("filled", []):
+            key = "PostgreSQL.job_cf_" + code
         target = f"custom_field_{field['proposed_id']}" if field["proposed_id"] else field["label"]
         status = {"missing": "Sin dato de origen", "conflict": "Conflicto en origen",
                   "review": "Pendiente de mapear"}.get(field["status"])

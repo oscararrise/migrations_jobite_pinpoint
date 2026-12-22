@@ -361,3 +361,14 @@ The console prints domain counts, while the private review and workbook
 show the actual lookup addresses. Zero results only describe API-visible
 accounts. Review provisioning and access if neither domain matches.
 No accounts are created and no visibility lists are changed.
+
+### PostgreSQL evidence for public job 7694
+
+Run `python -m ats.job_publish 7694` to preview. The command uses the existing
+DB_* and SSH_* settings to read job metadata from DB_SCHEMA.applications
+in a read-only transaction before calling Jobvite. It filters by requisition_id,
+checks job_eid against the open job, and reconciles primary contacts with the
+current API response. It fills missing custom fields from unambiguous values.
+No candidate details are selected. Keep 01_postgresql.json and job_comparison.xlsx
+private as they contain staff contact information. Both owners must resolve to
+Pinpoint accounts before `--apply arrise` can publish the job.

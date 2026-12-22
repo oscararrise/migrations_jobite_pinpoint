@@ -14,6 +14,7 @@ from .job_mapping import custom_catalog, resolve_workplace
 from .job_preview import build_preview, save, select_job
 from .job_report import export_comparison
 from .job_roles import ROLES, assign_roles
+from .job_source import enrich, read_source
 from .job_validation import inspect_job
 from .job_verify import CORE, verify
 from .pilot import Client, InvalidPayload, JobNotFound, Stop, catalog, submit_once
@@ -185,9 +186,14 @@ def main():
                        "JOBVITE_API_KEY", "JOBVITE_API_SECRET")
         if cfg["PINPOINT_SUBDOMAIN"] != "arrise":
             raise Stop("Expected arrise tenant.")
+        snapshots = read_source(cfg, args.req)
         jobs = load_jobs(cfg)
-        source = select_job(jobs, args.req)
+        select_job(jobs, args.req)
+        if SOURCE_ID not in jobs:
+            raise Stop("Expected Jobvite eId not found.")
         raw_job = jobs[SOURCE_ID]
+        merged_job, evidence = enrich(raw_job, snapshots)
+        source = select_job({SOURCE_ID: merged_job}, args.req)
         validate_source(source)
         base = ROOT / "private" / "public-job-arrise"
         folder = base / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid4().hex[:8])
@@ -195,13 +201,15 @@ def main():
         print("Output:", folder)
         save(folder, "00_jobvite_full.json", raw_job)
         save(folder, "01_jobvite.json", source)
+        save(folder, "01_postgresql.json", evidence)
         client = Client("arrise", cfg["PINPOINT_API_KEY"])
         flows, groups = catalog(client, folder, [source])
         links = groups[norm(source["department"])]
         definitions = custom_catalog(client)
         review, body = prepare(source, flows, links, definitions, args.hours)
         resolve_workplace(client, review)
-        assign_roles(client, raw_job, review, require_manager=True)
+        review["postgresql"] = evidence
+        assign_roles(client, merged_job, review, require_manager=True, require_recruiter=True)
         if review["blockers"]:
             body = None
         if body is not None:
