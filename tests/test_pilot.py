@@ -152,3 +152,19 @@ class SingleDraftTest(unittest.TestCase):
             self.assertEqual(client.posts[0]["data"]["attributes"]["status"], "draft")
             for item in client.posts[1:]:
                 self.assertEqual(item["data"]["relationships"]["job"]["data"]["id"], "1")
+
+
+class ValidationErrors(unittest.TestCase):
+    @patch("ats.pilot.HTTPSConnection")
+    def test_only_field_level_rejections(self, conn):
+        from ats.pilot import InvalidPayload
+        response = conn.return_value.getresponse.return_value
+        client = Client("arrise", "test")
+        error = b'{"errors":[{"source":{"pointer":"data/attributes/facebookjobs"}}]}'
+        for status, raw, expected in [(400, error, True), (422, error, True),
+                                      (500, error, False), (400, b"bad gateway", False)]:
+            response.status = status
+            response.read.return_value = raw
+            with self.assertRaises(Stop) as caught:
+                client.request("jobs", {"data": {"type": "jobs"}})
+            self.assertEqual(isinstance(caught.exception, InvalidPayload), expected)

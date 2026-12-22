@@ -1,9 +1,11 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import sqlite3
+import json
 from unittest.mock import Mock
 
-from ats.job_publish import prepare, publish, Stop
+from ats.job_publish import prepare, publish, Stop, InvalidPayload, SOURCE_ID
 from ats.job_preview import select_job
 from ats.structure import resolve
 
@@ -77,3 +79,46 @@ class PublicJobTests(unittest.TestCase):
         with self.assertRaises(Stop):
             publish(self.client, self.folder, self.plan())
         self.client.request.assert_called_once()
+
+    def seed_rejection(self):
+        run = "20261222T154656Z-ce564ff7"
+        old = self.plan()
+        attrs = old["data"]["attributes"]
+        for key in ("include_in_indeed", "include_in_linkedin_rss", "facebookjobs"):
+            self.assertNotIn(key, attrs)
+            attrs[key] = False
+        (self.folder / run).mkdir()
+        (self.folder / run / "03_pinpoint_preview.json").write_text(json.dumps(old, indent=2))
+        with sqlite3.connect(self.folder / "jobs.sqlite") as db:
+            db.execute("CREATE TABLE pilot(marker TEXT PRIMARY KEY,payload TEXT,remote TEXT)")
+            db.execute("INSERT INTO pilot VALUES (?, ?, NULL)", (SOURCE_ID, json.dumps(old, sort_keys=True)))
+        return run
+
+    def test_exact_legacy_rejection_retries_once(self):
+        run = self.seed_rejection()
+        body = self.plan()
+        self.client.request.side_effect = [{"data": dict(body["data"], id="100")}] * 2
+        publish(self.client, self.folder, body, run)
+        with self.assertRaises(Stop):
+            publish(self.client, self.folder, body, run)
+        with sqlite3.connect(self.folder / "jobs.sqlite") as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM pilot").fetchone()[0], 2)
+        self.assertEqual(self.client.request.call_count, 2)
+
+    def test_mismatch_and_duplicate_keep_ledger(self):
+        run = self.seed_rejection()
+        self.client.rows.return_value = [{"id": "41", "attributes": {"title": "Head of Lobby"}}]
+        with self.assertRaisesRegex(Stop, "duplicate"):
+            publish(self.client, self.folder, self.plan(), run)
+        (self.folder / run / "03_pinpoint_preview.json").write_text("{}")
+        with self.assertRaisesRegex(Stop, "does not match"):
+            publish(self.client, self.folder, self.plan(), run)
+        self.client.request.assert_not_called()
+
+    def test_future_rejection_archived_without_automatic_resubmit(self):
+        self.client.request.side_effect = InvalidPayload("HTTP 400: data/attributes/example")
+        with self.assertRaises(InvalidPayload):
+            publish(self.client, self.folder, self.plan())
+        self.client.request.assert_called_once()
+        with sqlite3.connect(self.folder / "jobs.sqlite") as db:
+            self.assertIn(":rejected:", db.execute("SELECT marker FROM pilot").fetchone()[0])

@@ -20,6 +20,10 @@ class Stop(Exception):
     pass
 
 
+class InvalidPayload(Stop):
+    """Pinpoint explicitly rejected a POST with field-level validation errors."""
+
+
 class Client:
     def __init__(self, tenant, key):
         if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", tenant):
@@ -41,8 +45,12 @@ class Client:
             if response.status not in (200, 201):
                 try:
                     errors = json.loads(raw).get("errors", [])
-                    pointers = [str(e.get("source", {}).get("pointer", "")) for e in errors[:5]]
-                    print("Check fields:", ", ".join(p for p in pointers if re.fullmatch(r"[/\w.-]+", p)))
+                    pointers = [str(e.get("source", {}).get("pointer", "")) for e in errors]
+                    pointers = [p for p in pointers if re.fullmatch(r"/?(?:data|included)/[\w./-]+", p)]
+                    if pointers:
+                        print("Check fields:", ", ".join(pointers))
+                        if method == "POST" and response.status in (400, 422):
+                            raise InvalidPayload(f"HTTP {response.status}: " + ", ".join(pointers))
                 except (ValueError, AttributeError, TypeError):
                     pass
                 raise Stop("Request rejected or unconfirmed. Inspect Pinpoint before retrying.")

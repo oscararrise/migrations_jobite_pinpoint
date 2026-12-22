@@ -1,5 +1,6 @@
 """One public Malta job in ARRISE. Read only unless --apply arrise is supplied."""
 import argparse
+import json
 from datetime import datetime, timezone
 from http.client import HTTPException
 import re
@@ -12,7 +13,7 @@ from .fields import norm
 from .job_mapping import custom_catalog
 from .job_preview import build_preview, save, select_job
 from .job_report import export_comparison
-from .pilot import Client, Stop, catalog, submit_once
+from .pilot import Client, InvalidPayload, Stop, catalog, submit_once
 
 REQ = "7694"
 SOURCE_ID = "o0JUAfwX"
@@ -79,9 +80,8 @@ def prepare(source, workflows, links, definitions, hours):
     prepared["jobType"] = hours
     review, body = build_preview(prepared, workflows, links, definitions)
     attrs = review["proposed_attributes"]
-    attrs.update(title=TITLE, visibility="external", notify=False, include_in_indeed=False,
-                 include_in_linkedin_rss=False, facebookjobs=False, talentdotcom=False,
-                 monster=False, ziprecruiter=False)
+    # External careers page visibility is independent of optional board integrations.
+    attrs.update(title=TITLE, visibility="external", notify=False)
     if attrs.get("selected_hiring_workflow_id") != "26930":
         raise Stop("Support workflow ID changed.")
     for key, (heading, content) in sections.items():
@@ -92,7 +92,30 @@ def prepare(source, workflows, links, definitions, hours):
     return review, body
 
 
-def publish(client, folder, body):
+def rejected_payload(folder, run, previous):
+    """Bind the operator-reported legacy 400 to one exact saved request."""
+    if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}", run):
+        raise Stop("Invalid rejected run name.")
+    saved = json.loads((folder / run / "03_pinpoint_preview.json").read_text(encoding="utf-8"))
+    if not previous or previous[1] is not None or saved != json.loads(previous[0]):
+        raise Stop("Rejected run does not match the outstanding request.")
+    data = saved["data"]
+    attrs = data["attributes"]
+    flags = ("include_in_indeed", "include_in_linkedin_rss", "facebookjobs")
+    if (data["type"] != "jobs" or attrs.get("title") != TITLE
+            or attrs.get("visibility") != "external" or any(attrs.get(k) is not False for k in flags)):
+        raise Stop("Not the rejected legacy public job payload.")
+
+
+def archive_rejection(db, payload, reason):
+    # A conditional update keeps an overlapping process from releasing a newer request.
+    result = db.execute("UPDATE pilot SET marker=? WHERE marker=? AND remote IS NULL AND payload=?",
+                        (f"{SOURCE_ID}:rejected:{uuid4().hex}:{reason}", SOURCE_ID, payload))
+    if result.rowcount != 1:
+        raise Stop("Ledger changed. No retry allowed.")
+
+
+def publish(client, folder, body, retry_rejected=None):
     attrs = body["data"]["attributes"]
     if (client.tenant != "arrise" or body["data"]["type"] != "jobs"
             or (attrs["title"], attrs["status"], attrs["visibility"], attrs["custom_country"],
@@ -100,15 +123,24 @@ def publish(client, folder, body):
         raise Stop("Public job scope mismatch.")
     with sqlite3.connect(folder / "jobs.sqlite") as db:
         db.execute("CREATE TABLE IF NOT EXISTS pilot(marker TEXT PRIMARY KEY,payload TEXT,remote TEXT)")
-        previous = db.execute("SELECT remote FROM pilot WHERE marker=?", (SOURCE_ID,)).fetchone()
-        if previous:
-            raise Stop("Previous attempt. Reconcile before retrying. ID: " + str(previous[0]))
+        previous = db.execute("SELECT payload, remote FROM pilot WHERE marker=?", (SOURCE_ID,)).fetchone()
+        if retry_rejected:
+            rejected_payload(folder, retry_rejected, previous)
+        elif previous:
+            raise Stop("Previous attempt. Reconcile before retrying. ID: " + str(previous[1]))
         for job in client.rows("jobs", **{"filter[visibility]": "external,internal,private_job",
                                          "filter[status]": "open,draft,pending_approval"}):
             title = norm(job["attributes"].get("title"))
             if title == norm(TITLE) or title.endswith(" " + norm(TITLE)):
                 raise Stop("Possible duplicate in Pinpoint. Review job " + str(job["id"]))
-        remote = submit_once(client, db, SOURCE_ID, body)
+        if retry_rejected:
+            archive_rejection(db, previous[0], retry_rejected)
+        try:
+            remote = submit_once(client, db, SOURCE_ID, body)
+        except InvalidPayload as exc:
+            archive_rejection(db, json.dumps(body, sort_keys=True), str(exc))
+            db.commit()
+            raise
     print("Created Pinpoint job ID:", remote)
     job = client.request("jobs/" + remote)["data"]
     actual = job["attributes"]
@@ -125,7 +157,11 @@ def main():
     parser.add_argument("req", choices=[REQ])
     parser.add_argument("--hours", choices=["full_time", "part_time"], default="full_time")
     parser.add_argument("--apply", choices=["arrise"])
+    parser.add_argument("--retry-rejected", metavar="RUN",
+                        help="Saved run with a confirmed legacy job-board HTTP 400 only")
     args = parser.parse_args()
+    if args.retry_rejected and not args.apply:
+        parser.error("--retry-rejected requires --apply arrise")
     try:
         cfg = settings("PINPOINT_SUBDOMAIN", "PINPOINT_API_KEY", "JOBVITE_BASE_URL",
                        "JOBVITE_API_KEY", "JOBVITE_API_SECRET")
@@ -152,7 +188,7 @@ def main():
             raise Stop("Blocked: " + ", ".join(review["blockers"]))
         save(folder, "03_pinpoint_preview.json", body)
         if args.apply:
-            publish(client, base, body)
+            publish(client, base, body, args.retry_rejected)
         else:
             print("Preview only. No job created.")
     except (Stop, ValueError, RuntimeError, OSError, HTTPException, sqlite3.Error) as exc:

@@ -289,3 +289,13 @@ traceability. Entity is a separate custom field. Conflicting division
 names or a non-ARRISE division remain unresolved under this rollout.
 Match exact division, location, business unit when present and department.
 Never select the first of several matches. The audit never creates jobs.
+
+### Rejected board options in the public pilot
+
+The public job uses external visibility. Board distribution is left to the
+tenant settings. For a confirmed legacy HTTP 400 on the Indeed, LinkedIn RSS
+and Facebook flags, append `--retry-rejected RUN` to the apply command.
+RUN is the exact output directory name from the rejected attempt. Its saved
+payload must match the pending SQLite row and the remote duplicate check
+must pass. Keep the original folder and ledger. Never use this for timeouts.
+New field-specific 400/422 responses are archived without an automatic POST.
