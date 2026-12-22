@@ -77,3 +77,41 @@ class JobPreviewTests(unittest.TestCase):
         self.assertEqual(relations["structure_link"]["data"]["id"], "3")
         self.assertEqual(relations["custom_attributes"]["data"][0]["temp-id"],
                          body["included"][0]["temp-id"])
+
+    def test_explicit_job_fields(self):
+        review, body = self.preview(jobType="Permanent", keyResponsibilities=None, customField=[
+            dict(fieldCode="contract_type", value="Part time"),
+            dict(fieldCode="list_of_main_responsibilities", value="Plan releases"),
+        ])
+        self.assertEqual(body["data"]["attributes"]["employment_type"], "part_time")
+        self.assertEqual(body["data"]["attributes"]["key_responsibilities"], "Plan releases")
+
+    def test_disagreeing_hours_block(self):
+        review, body = self.preview(customField=[dict(fieldCode="contract_type", value="Part time")])
+        self.assertIn("employment_type", review["blockers"])
+        self.assertIsNone(body)
+
+    @patch("ats.job_preview.catalog")
+    @patch("ats.job_preview.load_jobs")
+    def test_blocked_job_still_has_comparison(self, load, catalogs):
+        from openpyxl import load_workbook
+
+        self.job.update(jobType="Permanent", keyResponsibilities=None, title="=1+1")
+        load.return_value = self.jobs
+        catalogs.return_value = ({"1": "Support"}, {"promotions": {"2": "Paris"}})
+        with TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(Stop, "employment_type, key_responsibilities, structure_link"):
+                run("7694", {"PINPOINT_SUBDOMAIN": "arrise", "PINPOINT_API_KEY": "test"}, Path(tmp))
+            path = next(Path(tmp).rglob("job_comparison.xlsx"))
+            self.assertFalse((path.parent / "03_pinpoint_preview.json").exists())
+            book = load_workbook(path)
+            sheet = book.active
+            self.assertEqual(sheet.max_column, 3)
+            self.assertEqual(list(sheet.values)[1], ("Dato", "En Jobvite", "En Pinpoint"))
+            rows = {a: (b, c) for a, b, c in list(sheet.values)[2:]}
+            self.assertIn("Permanent", rows["Jornada"][0])
+            self.assertIn("Pendiente", rows["Jornada"][1])
+            self.assertIn("0 coincidencias", rows["Ubicación"][1])
+            self.assertIn("Support", rows["Flujo"][1])
+            self.assertFalse(any(cell.data_type == "f" for row in sheet for cell in row))
+            book.close()

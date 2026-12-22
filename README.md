@@ -241,3 +241,10 @@ private and prefixed for testing. Verify the full structure, workflow and
 custom field definitions. Only the internal title is proposed as a text
 attribute when present. Other custom values stay in the review. An open job
 can bypass sign-off. This command has no apply mode.
+
+After catalog lookup, the command also saves `job_comparison.xlsx` even if
+the preview is blocked. Its three columns show the field, its Jobvite source
+and the proposed Pinpoint value. No destination data is written or read back.
+Only explicit full-time or part-time values from jobType or contract_type
+determine hours. Responsibilities must come from the job itself. The command
+never substitutes the whole description or reads an application.

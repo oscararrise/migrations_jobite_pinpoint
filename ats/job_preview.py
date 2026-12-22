@@ -8,6 +8,7 @@ from uuid import uuid4
 from .compare import LABELS, load_jobs
 from .config import ROOT, settings
 from .fields import filled, norm
+from .job_report import export_comparison
 from .pilot import Client, Stop, catalog
 
 JOB_FIELDS = (
@@ -31,6 +32,7 @@ FIELD_IDS = {
 }
 JOB_LABELS = {key: label for key, label in LABELS.items()
               if key not in {"candidate_ownership", "name_of_backfill_if_applicable"}}
+JOB_LABELS["list_of_main_responsibilities"] = "Key responsibilities"
 
 
 def select_job(jobs, req):
@@ -82,35 +84,38 @@ def build_preview(source, workflows, links):
     location = norm(source["location"])
     choices = {key: path for key, path in links.items()
                if location and location in {norm(part) for part in path.split(" / ")}}
+    fields = field_review(source)
+    types = [source["jobType"], *fields["contract_type"]["values"]]
+    hours = {HOURS[norm(value)] for value in types if norm(value) in HOURS}
+    texts = [source["keyResponsibilities"], *fields["list_of_main_responsibilities"]["values"]]
+    duties = {text.strip() for text in texts if isinstance(text, str) and filled(text)}
     attrs = {
         "status": "open", "visibility": "private_job",
         "selected_hiring_workflow_id": matches[0] if len(matches) == 1 else None,
-        "employment_type": HOURS.get(norm(source["jobType"])),
+        "employment_type": next(iter(hours)) if len(hours) == 1 else None,
+        "key_responsibilities": next(iter(duties)) if len(duties) == 1 else None,
         "external_key_responsibilities_header": "Key responsibilities",
     }
-    for key, dest in (("title", "title"), ("description", "description"),
-                      ("keyResponsibilities", "key_responsibilities")):
+    for key, dest in (("title", "title"), ("description", "description")):
         value = source[key]
         attrs[dest] = value.strip() if isinstance(value, str) and filled(value) else None
     if attrs["title"]:
         attrs["title"] = f"TEST - MIGRATION - {source['requisitionId']} - {attrs['title']}"
 
-    fields = field_review(source)
     blockers = [key for key, value in attrs.items() if not value]
     if len(choices) != 1:
         blockers.append("structure_link")
     blockers.extend(code for code, field in fields.items() if field["status"] == "conflict")
     review = {
+        "proposed_attributes": attrs, "workflow_name": workflows.get(attrs["selected_hiring_workflow_id"]),
         "blockers": blockers, "workflow_matches": matches, "structure_matches": choices,
         "fields": fields, "review_required": "Check structure, visibility and custom fields before any write.",
     }
-    if blockers:
-        return review, None
-    link = {"type": "structure_links", "id": next(iter(choices))}
+    link = {"type": "structure_links", "id": next(iter(choices), None)}
     body = {"data": {"type": "jobs", "attributes": attrs,
                      "relationships": {"structure_link": {"data": link}}}}
     add_internal_title(body, fields["internal_job_title"])
-    return review, body
+    return review, None if blockers else body
 
 
 def save(folder, name, data):
@@ -130,7 +135,14 @@ def run(req, cfg, root):
     workflows, groups = catalog(client, folder, [source])
     review, body = build_preview(source, workflows, groups[norm(source["department"])])
     save(folder, "02_review.json", review)
+    report = folder / "job_comparison.xlsx"
+    export_comparison(report, source, review)
+    print("Excel:", report.resolve())
     if body is None:
+        print("jobType:", source["jobType"], "| contract_type:", review["fields"]["contract_type"]["values"])
+        print("location:", source["location"], "| matching structures:", len(review["structure_matches"]))
+        for key, path in list(review["structure_matches"].items())[:5]:
+            print(key, path)
         raise Stop("Preview blocked: " + ", ".join(review["blockers"]))
     save(folder, "03_pinpoint_preview.json", body)
     print("Preview only. No job created.")
