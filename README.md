@@ -21,10 +21,20 @@ no abre SSH ni PostgreSQL y no procesa aplicaciones ni candidatos.
 Para el lote de 199 usa una vista previa nueva con asignaciones diferidas.
 
 ```powershell
-python -m ats.migrate_jobs --defer-owners
+python -m ats.migrate_jobs --arrise-199 --defer-owners
 ```
 
-Este modo omite ambas asignaciones para todo el lote, incluso si la cuenta
+La opción `--arrise-199` aplica las reglas de TA a la lista original de 199.
+Mantén el archivo completo. Las vacantes cuyo título empieza por Withdrawal req
+en el archivo o en la API se clasifican como `excluded` y no se publican.
+La jornada es `full_time`. Las plazas positivas conservan su cantidad y un cero
+explícito envía `headcount_maximum_enabled=false` sin límite numérico.
+Los datos ausentes o inválidos quedan bloqueados. La verificación de una
+vacante ilimitada comprueba que el destino devuelve el límite desactivado.
+Descarta planes anteriores y retira excepciones locales de jornada incompatibles.
+Repite las dos opciones al publicar solo después de revisar el plan.
+
+La opción `--defer-owners` omite ambas asignaciones para todo el lote, incluso si la cuenta
 ya existe. No consulta el directorio de Pinpoint. Guarda en cada ejecución
 `pending_owners.json` con los correos disponibles en Jobvite para su posterior
 conciliación. Es una referencia local, sin sincronización automática.
@@ -39,8 +49,8 @@ escrituras reales. Una vacante externa en estado open puede recibir solicitudes
 inmediatamente, sin pasar por el circuito de aprobación de Pinpoint.
 
 ```powershell
-python -m ats.migrate_jobs --defer-owners --apply arrise --plan ID --req REQ
-python -m ats.migrate_jobs --defer-owners --apply arrise --plan ID --all-ready
+python -m ats.migrate_jobs --arrise-199 --defer-owners --apply arrise --plan ID --req REQ
+python -m ats.migrate_jobs --arrise-199 --defer-owners --apply arrise --plan ID --all-ready
 ```
 
 Para excepciones confirmadas por TA, crea `private/job_overrides.json` con
@@ -50,7 +60,7 @@ una entrada por número de requisición. Ejemplo ilustrativo con valores fictici
 {
   "1234": {
     "eid": "ejemplo",
-    "hours": "part_time",
+    "hours": "full_time",
     "structure_id": "2345",
     "workflow_id": "3456",
     "responsibilities": "<p>Texto aprobado por TA</p>"
@@ -62,10 +72,7 @@ Incluye siempre el eId real y solo los campos que correspondan. Las estructuras
 deben pertenecer al departamento y división de origen. Valida la sede y la
 unidad en los catálogos. El workflow debe existir. Revisa la separación de
 secciones HTML antes de publicar. No se deduce la jornada de un contrato
-permanente. Para una vacante sin límite de plazas confirmado se permite
-`omit_openings: true` solo si el dato falta o es cero. Si TA confirma el alcance
-de una vacante Withdrawal req, usa `approved_withdrawal: true` en su entrada.
-Para títulos idénticos en el mismo departamento y ubicación confirma que
+permanente. El lote inicial usa la jornada confirmada por TA. Para títulos idénticos en el mismo departamento y ubicación confirma que
 son plazas independientes antes de usar `distinct_requisition: true` por ID.
 Los posibles duplicados en Pinpoint siguen requiriendo conciliación.
 Regenera la vista previa después de cada corrección.
@@ -86,9 +93,9 @@ la creación. Los archivos contienen datos internos y deben mantenerse privados.
 El comando conserva los títulos y crea en estado open con notify=false.
 Una vacante externa puede aparecer en el portal real. Una marca de privacidad
 o uso interno restringe la visibilidad. Se bloquean indicadores desconocidos,
-coincidencias ambiguas, títulos repetidos en la misma sede y departamento, Withdrawal req, campos obligatorios
+coincidencias ambiguas, títulos repetidos en la misma sede y departamento, campos obligatorios
 faltantes y responsables sin una cuenta de destino verificable. Corrige el
-origen o el directorio y genera otro plan. Si el tipo de contrato no define
+origen o el directorio y genera otro plan. Fuera del modo `--arrise-199`, si el tipo de contrato no define
 la jornada, registra solo las jornadas confirmadas por TA en el archivo opcional
 `private/job_hours.json`, por ejemplo `{"7694":"full_time"}`. También se acepta
 `part_time`. Una jornada contradictoria bloquea la publicación.

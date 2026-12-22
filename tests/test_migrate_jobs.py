@@ -87,7 +87,7 @@ class BatchTests(unittest.TestCase):
         result = self.plan(records, records + [job(999)])
         self.assertEqual(len(result), 199)
         self.assertEqual(sum(r["state"] == "ready" for r in result.values()), 176)
-        self.assertIn("Withdrawal", result["0"]["reasons"][0])
+        self.assertIn("Withdrawal", result["0"]["exclusion"])
         self.assertIn("hiring_manager_user_email", result["6"]["reasons"])
         self.client.request.assert_not_called()
 
@@ -294,17 +294,70 @@ class BatchTests(unittest.TestCase):
             j["title"] = "Withdrawal req " + j["title"]
         result = self.batch(records, previous={"eid198": None})
         self.assertEqual(sum(r["state"] == "ready" for r in result.values()), 187)
-        self.assertEqual(sum(r["state"] == "blocked" for r in result.values()), 11)
+        self.assertEqual(sum(r["state"] == "excluded" for r in result.values()), 11)
         self.assertEqual(result["198"]["state"], "pending")
         self.client.request.assert_not_called()
 
-    def test_scope_override_requires_correct_eid(self):
-        records = [dict(job(1), title="Withdrawal req - example")]
+    def test_withdrawal_cannot_be_enabled_by_legacy_rule(self):
+        records = [dict(job(1), title="WITHDRAWAL   Req - example")]
+        result = self.batch(records, rules={"1": {"eid": "eid1", "approved_withdrawal": True}})
+        self.assertEqual(result["1"]["state"], "excluded")
+        self.assertNotIn("payload", result["1"])
+        self.assertEqual(self.batch([job(1)], excluded={"eid1"})["1"]["state"], "excluded")
+
+    def test_initial_cohort_policy(self):
+        records = [dict(job(i), jobType="Permanent", openings="0") for i in range(199)]
+        for row in records[:11]:
+            row["title"] = "Withdrawal req - " + row["title"]
+        self.client.request.return_value["data"]["attributes"] = {
+            "title": "Vacancy 198",
+            "status": "open",
+        }
+        result = self.batch(records, initial=True, previous={"eid198": "987"})
         self.assertEqual(
-            self.batch(records, rules={"1": {"eid": "bad", "approved_withdrawal": True}})["1"]["state"],
-            "blocked",
+            m.Counter(row["state"] for row in result.values()),
+            {"excluded": 11, "ready": 187, "recorded": 1},
         )
-        self.assertEqual(
-            self.batch(records, rules={"1": {"eid": "eid1", "approved_withdrawal": True}})["1"]["state"],
-            "ready",
+        for row in result.values():
+            if row["state"] == "ready":
+                attrs = row["payload"]["data"]["attributes"]
+                self.assertEqual(attrs["employment_type"], "full_time")
+                self.assertIs(attrs["headcount_maximum_enabled"], False)
+                self.assertNotIn("headcount_maximum", attrs)
+
+    def test_headcount_edges(self):
+        for value in (0, "0.0", 0.0, " 00 "):
+            row = self.batch([dict(job(1), openings=value)], initial=True)["1"]
+            self.assertEqual(row["openings"], "unlimited")
+        for value in (None, "", -2, "unknown", False):
+            row = self.batch([dict(job(1), openings=value)], initial=True)["1"]
+            self.assertEqual(row["state"], "blocked")
+        attrs = self.batch([job(1)], initial=True)["1"]["payload"]["data"]["attributes"]
+        self.assertEqual(attrs["headcount_maximum"], 2)
+        self.assertTrue(attrs["headcount_maximum_enabled"])
+
+    def test_initial_policy_covers_custom_fields_without_editing_source(self):
+        j = dict(
+            job(1),
+            jobType="Part-time",
+            customField=[{"fieldCode": "contract_type", "value": "Part Time"}],
         )
+        original = deepcopy(j)
+        row = self.batch([j], initial=True)["1"]
+        self.assertEqual(row["payload"]["data"]["attributes"]["employment_type"], "full_time")
+        self.assertTrue(any("part-time" in w for w in row["warnings"]))
+        self.assertEqual(j, original)
+
+    def test_previous_404_never_reposts(self):
+        from ats.pilot import JobNotFound
+
+        self.client.request.side_effect = JobNotFound("Job not found: jobs/641122")
+        r = self.batch([job(7694)], initial=True, previous={"eid7694": "641122"})["7694"]
+        self.assertEqual(r["state"], "pending")
+        self.assertNotIn("payload", r)
+        self.client.request.assert_called_once_with("jobs/641122")
+
+    def test_mapping_diagnostics(self):
+        r = self.batch([dict(job(1), location="Unknown", workflow="Unmapped")], initial=True)["1"]
+        self.assertEqual(r["unmapped_workflow"], "Unmapped")
+        self.assertIn("0", r["structure_issue"])

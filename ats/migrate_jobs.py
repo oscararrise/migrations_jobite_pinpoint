@@ -13,7 +13,13 @@ from uuid import uuid4
 from .compare import load_jobs
 from .config import ROOT, settings
 from .fields import norm
-from .job_batch_fields import duties, mapped_source, pending_owners, profile
+from .job_batch_fields import (
+    duties,
+    mapped_source,
+    pending_owners,
+    profile,
+    source_hours,
+)
 from .job_mapping import custom_catalog, resolve_workplace
 from .job_preview import build_preview, save, select_job
 from .job_publish import split_sections
@@ -91,7 +97,15 @@ def visibility(job):
     raise Stop("Review postingType")
 
 
-def prepare_job(client, job, jobs, workflows, links, definitions, hours, rule, defer):
+def withdrawal(job):
+    return bool(re.match(r"^withdrawal req(?:uest|uisition)?s?(?: |$)", norm(job.get("title"))))
+
+
+def zero_openings(value):
+    return bool(re.fullmatch(r"0+(?:[.]0+)?", str(value).strip()))
+
+
+def prepare_job(client, job, jobs, workflows, links, definitions, hours, rule, defer, initial=False):
     req = str(job["requisitionId"])
     src = select_job(jobs, req)
     if not norm(src["title"]) or not src["division_source"]["names"]:
@@ -102,7 +116,13 @@ def prepare_job(client, job, jobs, workflows, links, definitions, hours, rule, d
         city=job.get("locationCity"),
         numberOfPositions=job.get("openings"),
     )
-    mapped_source(src, job, workflows, links, hours, rule)
+    unlimited = initial and zero_openings(job.get("openings"))
+    if initial:
+        if rule.get("omit_openings") and not unlimited:
+            raise Stop("Only explicit zero openings can be unlimited")
+        if unlimited:
+            src["numberOfPositions"] = None
+    mapped_source(src, job, workflows, links, hours, rule, initial=initial)
     intro, sections = split_sections(src.get("description") or "")
     src["description"] = intro
     for dest, field in (
@@ -129,7 +149,14 @@ def prepare_job(client, job, jobs, workflows, links, definitions, hours, rule, d
             review["blockers"].append(dest)
         attrs["external_" + dest + "_header"] = heading
     resolve_workplace(client, review)
+    if unlimited:
+        attrs.pop("headcount_maximum", None)
+        attrs["headcount_maximum_enabled"] = False
+    if initial and attrs.get("employment_type") != "full_time":
+        review["blockers"].append("employment_type")
     for key in ("custom_country", "headcount_maximum"):
+        if unlimited and key == "headcount_maximum":
+            continue
         if not attrs.get(key) and not (key == "headcount_maximum" and rule.get("omit_openings") is True):
             review["blockers"].append(key)
     for key in ("custom_town", "workplace_type"):
@@ -185,7 +212,9 @@ def duplicate(job, existing, link=None):
             return str(row["id"])
 
 
-def plan(client, jobs, pairs, hours, folder, previous, *, defer=False, rules=None):
+def plan(
+    client, jobs, pairs, hours, folder, previous, *, defer=False, rules=None, initial=False, excluded=()
+):
     indexes = catalog_indexes(client)
     definitions = custom_catalog(client)
     if not definitions:
@@ -197,11 +226,17 @@ def plan(client, jobs, pairs, hours, folder, previous, *, defer=False, rules=Non
     def identity(job):
         return tuple(norm(job.get(k)) for k in ("title", "department", "location"))
 
-    titles = Counter(identity(jobs[eid]) for eid in pairs.values() if eid in jobs)
+    excluded = set(excluded) | {eid for eid in pairs.values() if eid in jobs and withdrawal(jobs[eid])}
+    titles = Counter(
+        identity(jobs[eid]) for eid in pairs.values() if eid in jobs and eid not in excluded
+    )
     groups, results = {}, {}
     for req, eid in pairs.items():
         row = results[req] = {"eid": eid, "state": "blocked", "reasons": []}
         job = jobs.get(eid)
+        if eid in excluded:
+            row.update(state="excluded", title=(job or {}).get("title"), exclusion="Withdrawal req")
+            continue
         try:
             if (
                 not job
@@ -237,11 +272,6 @@ def plan(client, jobs, pairs, hours, folder, previous, *, defer=False, rules=Non
                     row["reasons"].append("Prior attempt pending reconciliation")
                 continue
             rule = (rules or {}).get(req, {})
-            if (
-                norm(job["title"]).startswith("withdrawal req")
-                and rule.get("approved_withdrawal") is not True
-            ):
-                raise Stop("Withdrawal req: confirm scope with TA")
             if titles[identity(job)] > 1 and rule.get("distinct_requisition") is not True:
                 row["reasons"].append("Repeated title + department + location")
             dept = norm(job["department"])
@@ -260,8 +290,13 @@ def plan(client, jobs, pairs, hours, folder, previous, *, defer=False, rules=Non
                 hours.get(req),
                 (rules or {}).get(req, {}),
                 defer,
+                initial,
             )
             links = review["structure_matches"]
+            if "structure_link" in review["blockers"]:
+                row["structure_issue"] = review["structure"].get("reason") or "No unique structure"
+            if "selected_hiring_workflow_id" in review["blockers"]:
+                row["unmapped_workflow"] = str(job.get("workflow"))
             remote = duplicate(job, existing, next(iter(links)) if len(links) == 1 else None)
             if remote:
                 row["reasons"].append("Possible Pinpoint duplicate " + remote)
@@ -274,6 +309,15 @@ def plan(client, jobs, pairs, hours, folder, previous, *, defer=False, rules=Non
                 for code, field in review["extra"].items()
                 if field.get("inputs") and field.get("reason")
             )
+            if initial:
+                row["employment_type"] = review["proposed_attributes"].get("employment_type")
+                row["openings"] = (
+                    "unlimited" if zero_openings(job.get("openings")) else job.get("openings")
+                )
+                if "part_time" in source_hours(job):
+                    row["warnings"].append(
+                        "Jobvite part-time overridden by confirmed full-time cohort policy"
+                    )
             row["visibility"] = review["proposed_attributes"].get("visibility")
             row["owners"] = {k: v.get("user_id") for k, v in review["roles"].items()}
             row["deferred"] = defer
@@ -333,6 +377,8 @@ def verify_result(client, base, remote, body):
         *(k for k in ROLES if k in attrs),
         *(key for key in CORE if key in attrs),
     }
+    if attrs.get("headcount_maximum_enabled") is False:
+        required.add("headcount_maximum_enabled")
     passed = {x["field"] for x in checks if x["state"] == "Coincide"}
     if required - passed or any(x["state"] == "Diferente" for x in checks):
         raise Stop("Created but verification incomplete: " + remote + ". Do not repost.")
@@ -352,6 +398,7 @@ def apply(client, chosen, folder, base, *, defer=False):
                 row["state"] != "ready"
                 or body["data"]["type"] != "jobs"
                 or attrs["status"] != "open"
+                or withdrawal(attrs)
                 or row.get("deferred", False) != defer
                 or (defer and any(k in attrs for k in ROLES))
                 or (not defer and not all(email(attrs.get(k)) for k in ROLES))
@@ -379,6 +426,11 @@ def main():
         action="store_true",
         help="Record owners privately and omit both user assignments",
     )
+    parser.add_argument(
+        "--arrise-199",
+        action="store_true",
+        help="Use confirmed full-time and zero = unlimited rules for the initial 199 jobs",
+    )
     parser.add_argument("--expected", type=int, default=199)
     parser.add_argument("--apply", choices=["arrise"])
     parser.add_argument("--plan", help="Reviewed dry-run ID")
@@ -386,6 +438,8 @@ def main():
     selection.add_argument("--req")
     selection.add_argument("--all-ready", action="store_true")
     args = parser.parse_args()
+    if args.arrise_199 and args.expected != 199:
+        parser.error("--arrise-199 requires exactly 199 snapshot entries")
     if args.apply:
         if not (args.req or args.all_ready) or not re.fullmatch("[a-f0-9]{12}", args.plan or ""):
             parser.error("--apply arrise requires --plan ID and --req ID or --all-ready")
@@ -404,7 +458,9 @@ def main():
             or endpoint(cfg["JOBVITE_BASE_URL"]) != "api.jobvite.com"
         ):
             raise Stop("Expected Jobvite production and Pinpoint arrise.")
-        pairs = cohort(read(PRIVATE / "open_requisitions.json"), args.expected)
+        snapshot = read(PRIVATE / "open_requisitions.json")
+        pairs = cohort(snapshot, args.expected)
+        excluded = {j["eId"].strip() for j in snapshot if withdrawal(j)}
         path = PRIVATE / "job_hours.json"
         hours = read(path) if path.exists() else {}
         if not isinstance(hours, dict) or hours.keys() - pairs.keys():
@@ -419,6 +475,8 @@ def main():
             raise Stop("Invalid private/job_overrides.json")
         if args.apply:
             prior = read(BATCH / args.plan / "plan.json")
+            if prior.get("arrise_199") != args.arrise_199:
+                raise Stop("Batch rules changed. Run a fresh preview.")
             if prior.get("defer_owners") != args.defer_owners:
                 raise Stop("Owner mode changed or old plan. Run a fresh preview.")
             if prior["pairs"] != pairs or prior["mode"] != "preview":
@@ -429,7 +487,10 @@ def main():
         folder = BATCH / run
         folder.mkdir(mode=0o700, parents=True)
         print("Output:", folder)
-        stats = profile(jobs, pairs)
+        excluded.update(eid for eid in pairs.values() if eid in jobs and withdrawal(jobs[eid]))
+        included = {req: eid for req, eid in pairs.items() if eid not in excluded}
+        print("Scope:", len(pairs), "| excluded:", len(excluded), "| in scope:", len(included))
+        stats = profile(jobs, included)
         print("Source profile:", json.dumps(stats, ensure_ascii=False))
         save(folder, "source_profile.json", stats)
         if args.defer_owners:
@@ -439,12 +500,21 @@ def main():
                 "pending_owners.json",
                 {
                     req: {"eid": eid, "roles": pending_owners(jobs[eid])}
-                    for req, eid in pairs.items()
+                    for req, eid in included.items()
                     if eid in jobs and str(jobs[eid].get("requisitionId")) == req
                 },
             )
         results = plan(
-            client, jobs, pairs, hours, folder, recorded(BASE), defer=args.defer_owners, rules=rules
+            client,
+            jobs,
+            pairs,
+            hours,
+            folder,
+            recorded(BASE),
+            defer=args.defer_owners,
+            rules=rules,
+            initial=args.arrise_199,
+            excluded=excluded,
         )
         save(
             folder,
@@ -452,6 +522,7 @@ def main():
             {
                 "pairs": pairs,
                 "defer_owners": args.defer_owners,
+                "arrise_199": args.arrise_199,
                 "results": results,
                 "created": datetime.now(UTC).isoformat(),
                 "mode": "apply" if args.apply else "preview",
@@ -465,8 +536,28 @@ def main():
         print("Counts:", dict(Counter(row["state"] for row in results.values())))
         print(
             "Most common blockers:",
-            Counter(reason for row in results.values() for reason in row["reasons"]).most_common(10),
+            Counter(
+                reason
+                for row in results.values()
+                if row["state"] == "blocked"
+                for reason in set(row["reasons"])
+            ).most_common(10),
         )
+        print(
+            "Structure issues:",
+            dict(
+                Counter(row["structure_issue"] for row in results.values() if "structure_issue" in row)
+            ),
+        )
+        print(
+            "Unmapped workflows:",
+            dict(
+                Counter(
+                    row["unmapped_workflow"] for row in results.values() if "unmapped_workflow" in row
+                )
+            ),
+        )
+        print("Pending:", [req for req, row in results.items() if row["state"] == "pending"])
         print("7694:", summary.get("7694"))
         if not args.apply:
             print("Preview only. Plan:", run)

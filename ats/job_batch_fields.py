@@ -96,7 +96,7 @@ def pending_owners(job):
     return result
 
 
-def mapped_source(src, job, workflows, links, hours, rule):
+def mapped_source(src, job, workflows, links, hours, rule, *, initial=False):
     if rule:
         allowed = {
             "eid",
@@ -105,14 +105,19 @@ def mapped_source(src, job, workflows, links, hours, rule):
             "workflow_id",
             "responsibilities",
             "omit_openings",
-            "approved_withdrawal",
             "distinct_requisition",
         }
         if rule.get("eid") != job["eId"] or rule.keys() - allowed:
             raise Stop("Invalid override or Jobvite identity")
     if "omit_openings" in rule and type(rule["omit_openings"]) is not bool:
         raise Stop("Invalid omit_openings flag")
-    known = source_hours(job)
+    if initial:
+        src["jobType"] = "full_time"
+        # Keep raw source unchanged, but do not reintroduce part-time via contract_type.
+        for item in src["customField"]:
+            if item["fieldCode"] in HOUR_CODES and norm(item["value"]) in HOUR_NAMES:
+                item["value"] = "Full Time"
+    known = {"full_time"} if initial else source_hours(job)
     for value in (hours, rule.get("hours")):
         if value is not None:
             if value not in HOURS.values():
