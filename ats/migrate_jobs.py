@@ -1,0 +1,402 @@
+"""Plan and publish a fixed cohort of Jobvite requisitions to ARRISE via API."""
+
+import argparse
+import json
+import re
+import sqlite3
+from collections import Counter
+from contextlib import closing
+from datetime import UTC, datetime
+from http.client import HTTPException
+from uuid import uuid4
+
+from .compare import load_jobs
+from .config import ROOT, settings
+from .fields import norm
+from .job_mapping import custom_catalog, resolve_workplace
+from .job_preview import HOURS, build_preview, save, select_job
+from .job_publish import split_sections
+from .job_roles import ROLES, assign_roles, email
+from .job_validation import inspect_job
+from .job_verify import CORE, verify
+from .jobvite import endpoint
+from .pilot import Client, Stop, catalog, catalog_indexes, submit_once
+
+PRIVATE = ROOT / "private"
+BASE = PRIVATE / "public-job-arrise"
+BATCH = PRIVATE / "requisition-runs"
+FILTER = {
+    "filter[visibility]": "external,internal,private_job",
+    "filter[status]": "open,draft,pending_approval",
+}
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def cohort(rows, expected):
+    if not isinstance(rows, list) or len(rows) != expected or expected < 1:
+        raise Stop("Unexpected size of private/open_requisitions.json.")
+    pairs = {}
+    for job in rows:
+        if not isinstance(job, dict):
+            raise Stop("Invalid snapshot entry")
+        req = str(job.get("requisitionId") or "").strip()
+        eid = str(job.get("eId") or "").strip()
+        if (
+            not req
+            or not eid
+            or req in pairs
+            or eid in pairs.values()
+            or norm(job.get("jobState")) != "open"
+        ):
+            raise Stop("Invalid, closed or duplicate requisition in snapshot.")
+        pairs[req] = eid
+    return pairs
+
+
+class BatchClient(Client):
+    """Reuse identical user lookups within a single preflight only."""
+
+    def __init__(self, key):
+        super().__init__("arrise", key)
+        self.cache = {}
+
+    def rows(self, route, **params):
+        if route != "users" or any(k.endswith("_job_id]") for k in params):
+            return super().rows(route, **params)
+        key = tuple(sorted(params.items()))
+        if key not in self.cache:
+            self.cache[key] = list(super().rows(route, **params))
+        return iter(self.cache[key])
+
+
+def visibility(job):
+    def flag(key):
+        value = str(job.get(key)).strip().casefold()
+        if value not in {"true", "false", "1", "0"}:
+            raise Stop("Unknown visibility flag " + key)
+        return value in {"true", "1"}
+
+    private, internal = flag("private"), flag("internalOnly")
+    posting = norm(job.get("postingType"))
+    if private or posting == "private":
+        return "private_job"
+    if internal or posting == "internal":
+        return "internal"
+    if posting == "external":
+        return "external"
+    raise Stop("Review postingType")
+
+
+def prepare_job(client, job, jobs, workflows, links, definitions, hours):
+    req = str(job["requisitionId"])
+    src = select_job(jobs, req)
+    if not norm(src["title"]) or not src["division_source"]["names"]:
+        raise Stop("Missing title or division")
+    target = visibility(job)
+    src.update(
+        countryName=job.get("locationCountry"),
+        city=job.get("locationCity"),
+        numberOfPositions=job.get("openings"),
+    )
+    if hours is not None:
+        values = [src["jobType"]] + [
+            x["value"] for x in src["customField"] if x["fieldCode"] == "contract_type"
+        ]
+        known = {HOURS[norm(v)] for v in values if norm(v) in HOURS}
+        if hours not in HOURS.values() or known - {hours}:
+            raise Stop("Invalid hours or conflict with Jobvite")
+        src["jobType"] = hours
+    intro, sections = split_sections(src.get("description") or "")
+    src["description"] = intro
+    for dest, field in (
+        ("key_responsibilities", "keyResponsibilities"),
+        ("skills_knowledge_expertise", "qualifications"),
+        ("benefits", "benefits"),
+    ):
+        if dest in sections:
+            if src.get(field) and src[field] != sections[dest][1]:
+                raise Stop("Conflicting section " + dest)
+            src[field] = sections[dest][1]
+    review, body = build_preview(src, workflows, links, definitions)
+    review["unmapped_codes"] = src["unmapped_codes"]
+    review["unmapped_keys"] = src["unmapped_keys"]
+    attrs = review["proposed_attributes"]
+    attrs.update(title=src["title"].strip(), visibility=target, notify=False)
+    for dest, (heading, content) in sections.items():
+        if attrs.get(dest) != content:
+            review["blockers"].append(dest)
+        attrs["external_" + dest + "_header"] = heading
+    resolve_workplace(client, review)
+    for key in ("custom_country", "headcount_maximum"):
+        if not attrs.get(key):
+            review["blockers"].append(key)
+    for key in ("custom_town", "workplace_type"):
+        if review["extra"][key]["inputs"] and not attrs.get(key):
+            review["blockers"].append(key)
+    for primary, _, _ in ROLES.values():
+        direct = email(job.get(primary + "Email"))
+        person = job.get(primary)
+        if isinstance(person, dict) and direct:
+            for key in ("email", "userName"):
+                if email(person.get(key)) not in (None, direct):
+                    review["blockers"].append(primary + " identity conflict")
+    assign_roles(client, job, review, require_manager=True, require_recruiter=True, jobs=jobs.values())
+    if body:
+        validation = inspect_job(body, definitions)
+        review["validation"] = validation
+        review["blockers"].extend(validation["issues"])
+        review["blockers"].extend("required custom field " + k for k in validation["required_not_sent"])
+    return review, body if not review["blockers"] else None
+
+
+def stable(body):
+    """Ignore random JSON:API linkage tokens when comparing two validated proposals."""
+    if not body:
+        return None
+    copy = json.loads(json.dumps(body))
+    tokens = {}
+    for i, item in enumerate(copy.get("included", [])):
+        tokens[item["temp-id"]] = str(i)
+        item["temp-id"] = str(i)
+    refs = copy["data"]["relationships"].get("custom_attributes", {}).get("data", [])
+    for ref in refs:
+        ref["temp-id"] = tokens[ref["temp-id"]]
+    return copy
+
+
+def duplicate(job, existing):
+    title = norm(job["title"])
+    for row in existing:
+        other = norm(row["attributes"].get("title"))
+        if not other:
+            raise Stop("Cannot check Pinpoint job title")
+        if other == title or other.endswith(" " + title):
+            return str(row["id"])
+
+
+def plan(client, jobs, pairs, hours, folder, previous):
+    indexes = catalog_indexes(client)
+    definitions = custom_catalog(client)
+    if not definitions:
+        raise Stop("No visible Pinpoint job field definitions")
+    existing = list(client.rows("jobs", **FILTER))
+    counts = Counter(str(j.get("requisitionId")).strip() for j in jobs.values())
+    titles = Counter(norm(jobs[eid].get("title")) for eid in pairs.values() if eid in jobs)
+    groups, results = {}, {}
+    for req, eid in pairs.items():
+        row = results[req] = {"eid": eid, "state": "blocked", "reasons": []}
+        job = jobs.get(eid)
+        try:
+            if (
+                not job
+                or norm(job.get("jobState")) != "open"
+                or str(job.get("requisitionId")) != req
+                or counts[req] != 1
+            ):
+                raise Stop("Closed, changed or ambiguous Jobvite identity")
+            row.update(
+                title=job["title"],
+                updated=job.get("lastUpdatedDate"),
+                department=job.get("department"),
+                location=job.get("location"),
+            )
+            if eid in previous:
+                row.update(state="recorded" if previous[eid] else "pending", remote=previous[eid])
+                continue
+            if norm(job["title"]).startswith("withdrawal req"):
+                raise Stop("Withdrawal req: confirm scope with TA")
+            if titles[norm(job["title"])] > 1:
+                row["reasons"].append("Repeated title within cohort")
+            remote = duplicate(job, existing)
+            if remote:
+                row["reasons"].append("Possible Pinpoint duplicate " + remote)
+            dept = norm(job["department"])
+            if dept not in groups:
+                directory = folder / ("department-" + str(len(groups)))
+                directory.mkdir()
+                _, mapping = catalog(client, directory, [job], indexes=indexes)
+                groups[dept] = mapping[dept]
+            review, body = prepare_job(
+                client, job, jobs, indexes[0], groups[dept], definitions, hours.get(req)
+            )
+            row["reasons"].extend(review["blockers"])
+            row["warnings"] = list(review["unmapped_codes"]) + [
+                code for code, field in review["fields"].items() if field.get("reason")
+            ]
+            row["warnings"].extend(
+                code
+                for code, field in review["extra"].items()
+                if field.get("inputs") and field.get("reason")
+            )
+            row["visibility"] = review["proposed_attributes"].get("visibility")
+            row["owners"] = {k: v.get("user_id") for k, v in review["roles"].items()}
+            row["details"] = f"review-{len(results):04d}.json"
+            save(folder, row["details"], review)
+            if body and not row["reasons"]:
+                row.update(state="ready", payload=body)
+        except Stop as exc:
+            row["reasons"].append(str(exc))
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            row["reasons"].append("Invalid API fields: " + type(exc).__name__)
+    return results
+
+
+def recorded(base):
+    path = base / "jobs.sqlite"
+    if not path.exists():
+        return {}
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        records = dict(db.execute("SELECT marker, remote FROM pilot"))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='batch_checks'").fetchone():
+            for (marker,) in db.execute("SELECT marker FROM batch_checks WHERE verified=0"):
+                records[marker] = None
+        return records
+
+
+def selected(before, now, req=None):
+    if req and (req not in before or before[req]["state"] != "ready"):
+        raise Stop("Requested requisition was not ready in the reviewed plan")
+    chosen = {}
+    for key, old in before.items():
+        if old["state"] != "ready" or (req and key != req):
+            continue
+        new = now[key]
+        if new["state"] == "recorded":
+            continue
+        if (
+            new["state"] != "ready"
+            or any(new[k] != old[k] for k in ("eid", "owners", "updated"))
+            or stable(new["payload"]) != stable(old["payload"])
+        ):
+            raise Stop("Changed or blocked since review: " + key + ". Review a fresh plan.")
+        chosen[key] = new
+    return chosen
+
+
+def verify_result(client, base, remote, body):
+    checks = verify(client, base, remote)
+    attrs = body["data"]["attributes"]
+    required = {
+        "id",
+        "structure_link",
+        "selected_hiring_workflow_id",
+        *ROLES,
+        *(key for key in CORE if key in attrs),
+    }
+    passed = {x["field"] for x in checks if x["state"] == "Coincide"}
+    if required - passed or any(x["state"] == "Diferente" for x in checks):
+        raise Stop("Created but verification incomplete: " + remote + ". Do not repost.")
+
+
+def apply(client, chosen, folder, base):
+    if client.tenant != "arrise":
+        raise Stop("Unexpected tenant")
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with closing(sqlite3.connect(base / "jobs.sqlite")) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS pilot(marker TEXT PRIMARY KEY,payload TEXT,remote TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS batch_checks(marker TEXT PRIMARY KEY, verified INTEGER)")
+        for req, row in chosen.items():
+            body, eid = row["payload"], row["eid"]
+            attrs = body["data"]["attributes"]
+            if (
+                row["state"] != "ready"
+                or body["data"]["type"] != "jobs"
+                or attrs["status"] != "open"
+                or not all(email(attrs.get(k)) for k in ROLES)
+            ):
+                raise Stop("Unsafe proposal " + req)
+            client.error_folder = folder
+            print("Submitting", req, flush=True)
+            # Serialize the reservation with the legacy pilot's primary key.
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM pilot WHERE marker=?", (eid,)).fetchone():
+                raise Stop("Ledger changed. Review " + req)
+            db.execute("INSERT INTO batch_checks VALUES (?, 0)", (eid,))
+            remote = submit_once(client, db, eid, body)
+            print("Created", req, "Pinpoint ID", remote, flush=True)
+            verify_result(client, base, remote, body)
+            db.execute("UPDATE batch_checks SET verified=1 WHERE marker=?", (eid,))
+            db.commit()
+            save(folder, f"created-{remote}.json", {"req": req, "eid": eid, "remote": remote})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--expected", type=int, default=199)
+    parser.add_argument("--apply", choices=["arrise"])
+    parser.add_argument("--plan", help="Reviewed dry-run ID")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--req")
+    selection.add_argument("--all-ready", action="store_true")
+    args = parser.parse_args()
+    if args.apply:
+        if not (args.req or args.all_ready) or not re.fullmatch("[a-f0-9]{12}", args.plan or ""):
+            parser.error("--apply arrise requires --plan ID and --req ID or --all-ready")
+    elif args.plan or args.req or args.all_ready:
+        parser.error("Run without flags to preview, or specify --apply arrise")
+    try:
+        cfg = settings(
+            "PINPOINT_SUBDOMAIN",
+            "PINPOINT_API_KEY",
+            "JOBVITE_BASE_URL",
+            "JOBVITE_API_KEY",
+            "JOBVITE_API_SECRET",
+        )
+        if (
+            cfg["PINPOINT_SUBDOMAIN"] != "arrise"
+            or endpoint(cfg["JOBVITE_BASE_URL"]) != "api.jobvite.com"
+        ):
+            raise Stop("Expected Jobvite production and Pinpoint arrise.")
+        pairs = cohort(read(PRIVATE / "open_requisitions.json"), args.expected)
+        path = PRIVATE / "job_hours.json"
+        hours = read(path) if path.exists() else {}
+        if not isinstance(hours, dict) or hours.keys() - pairs.keys():
+            raise Stop("Invalid private/job_hours.json")
+        if args.apply:
+            prior = read(BATCH / args.plan / "plan.json")
+            if prior["pairs"] != pairs or prior["mode"] != "preview":
+                raise Stop("Snapshot changed or invalid plan")
+        jobs = load_jobs(cfg)
+        client = BatchClient(cfg["PINPOINT_API_KEY"])
+        run = uuid4().hex[:12]
+        folder = BATCH / run
+        folder.mkdir(mode=0o700, parents=True)
+        print("Output:", folder)
+        results = plan(client, jobs, pairs, hours, folder, recorded(BASE))
+        save(
+            folder,
+            "plan.json",
+            {
+                "pairs": pairs,
+                "results": results,
+                "created": datetime.now(UTC).isoformat(),
+                "mode": "apply" if args.apply else "preview",
+            },
+        )
+        summary = {
+            k: {name: v for name, v in row.items() if name != "payload"} for k, row in results.items()
+        }
+        save(folder, "summary.json", summary)
+        print("Counts:", dict(Counter(row["state"] for row in results.values())))
+        print(
+            "Most common blockers:",
+            Counter(reason for row in results.values() for reason in row["reasons"]).most_common(10),
+        )
+        print("7694:", summary.get("7694"))
+        if not args.apply:
+            print("Preview only. Plan:", run)
+            return
+        chosen = selected(prior["results"], results, args.req)
+        if not chosen:
+            raise Stop("No new ready requisitions selected.")
+        apply(client, chosen, folder, BASE)
+        print("Created and verified:", len(chosen))
+    except (Stop, ValueError, RuntimeError, OSError, HTTPException, sqlite3.Error) as exc:
+        parser.exit(1, str(exc) + "\n")
+
+
+if __name__ == "__main__":
+    main()

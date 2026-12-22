@@ -2,6 +2,70 @@
 
 Python 3.11+ • local configuration • offline preflight and optional read-only probe.
 
+## Migración de requisiciones por API
+
+Conserva el archivo local `private/open_requisitions.json` con las 199 vacantes
+abiertas descargadas de Jobvite. El lote toma de ahí solo los pares
+`requisitionId` y `eId`. Consulta de nuevo los datos de las vacantes abiertas
+en cada ejecución. Las vacantes nuevas quedan fuera del lote. Las cerradas y
+las que cambian de identidad quedan bloqueadas. Para otro lote revisado usa
+`--expected N` tanto en la vista previa como al publicar.
+
+Usa Python 3.11 o posterior con las dependencias de requirements.txt. El .env
+necesita JOBVITE_BASE_URL (api.jobvite.com por HTTPS), JOBVITE_API_KEY,
+JOBVITE_API_SECRET, PINPOINT_SUBDOMAIN=arrise y PINPOINT_API_KEY. El comando
+no abre SSH ni PostgreSQL y no procesa aplicaciones ni candidatos.
+
+### Revisar sin publicar
+
+```powershell
+python -m ats.migrate_jobs
+```
+
+Anota el identificador impreso en `Plan`. Revisa `summary.json` en
+`private/requisition-runs/<ID>/`, los archivos de detalle y las propuestas
+de `plan.json`. Comprueba especialmente visibilidad, ubicaciones, idioma,
+responsables, campos omitidos, remuneración y número de plazas. El estado
+`ready` indica que las validaciones locales pasaron. Pinpoint aún puede rechazar
+la creación. Los archivos contienen datos internos y deben mantenerse privados.
+
+El comando conserva los títulos y crea en estado open con notify=false.
+Una vacante externa puede aparecer en el portal real. Una marca de privacidad
+o uso interno restringe la visibilidad. Se bloquean indicadores desconocidos,
+coincidencias ambiguas, títulos repetidos, Withdrawal req, campos obligatorios
+faltantes y responsables sin una cuenta de destino verificable. Corrige el
+origen o el directorio y genera otro plan. Si el tipo de contrato no define
+la jornada, registra solo las jornadas confirmadas por TA en el archivo opcional
+`private/job_hours.json`, por ejemplo `{"7694":"full_time"}`. También se acepta
+`part_time`. Una jornada contradictoria bloquea la publicación.
+
+### Publicar en ARRISE
+
+Reemplaza ID por el identificador de la vista previa. El primer comando crea
+una vacante real si quedó lista. Revisa el resultado en Pinpoint antes del lote.
+
+```powershell
+python -m ats.migrate_jobs --apply arrise --plan ID --req 7694
+```
+
+El siguiente comando crea las restantes que estaban listas en el plan revisado.
+Vuelve a consultar las APIs antes del lote y se detiene si cambia una propuesta
+seleccionada. Una nueva vista previa permite revisar los cambios.
+
+```powershell
+python -m ats.migrate_jobs --apply arrise --plan ID --all-ready
+```
+
+Usa una sola estación y ejecución a la vez. Conserva
+`private/public-job-arrise/jobs.sqlite`, compartido con el piloto. Los registros
+previos con ID se omiten. Los intentos pendientes nunca se repiten automáticamente.
+Tras un error, revisa la última requisición y el ID de Pinpoint si está disponible.
+Usa `python -m ats.job_verify ID_PINPOINT` para inspeccionarla. Un fallo de
+verificación puede ocurrir después de la creación. No borres el registro ni
+repitas el POST sin conciliar. Un plan nuevo permite continuar con las demás.
+La publicación se detiene ante un fallo y no revierte las vacantes ya creadas.
+El control local no detecta todos los duplicados creados fuera del proceso.
+
 ## Jobvite API check without PostgreSQL
 
 In the active environment with python-dotenv installed, set JOBVITE_BASE_URL
@@ -368,7 +432,8 @@ No accounts are created and no visibility lists are changed.
 
 ### PostgreSQL evidence for public job 7694
 
-Run `python -m ats.job_publish 7694` to preview. The command uses the existing
+The pilot now uses Jobvite and Pinpoint APIs by default. For optional historical evidence,
+run `python -m ats.job_publish 7694 --postgres`. Only this option uses the existing
 REF_* connection to read public.jobvite_applications first, including
 raw_payload.application.job. If REF_MODE is unset or either contact is
 missing, it checks the configured DB_* / SSH_* ETL source (DB_SCHEMA.applications).

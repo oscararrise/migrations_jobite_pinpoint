@@ -171,6 +171,7 @@ def publish(client, folder, body, retry_rejected=None, *, retry_422=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("req", choices=[REQ])
+    parser.add_argument("--postgres", action="store_true", help="Opt in to legacy PostgreSQL evidence")
     parser.add_argument("--hours", choices=["full_time", "part_time"], default="full_time")
     parser.add_argument("--apply", choices=["arrise"])
     retry = parser.add_mutually_exclusive_group()
@@ -186,13 +187,13 @@ def main():
                        "JOBVITE_API_KEY", "JOBVITE_API_SECRET")
         if cfg["PINPOINT_SUBDOMAIN"] != "arrise":
             raise Stop("Expected arrise tenant.")
-        snapshots = read_source(cfg, args.req, SOURCE_ID)
+        snapshots = read_source(cfg, args.req, SOURCE_ID) if args.postgres else None
         jobs = load_jobs(cfg)
         select_job(jobs, args.req)
         if SOURCE_ID not in jobs:
             raise Stop("Expected Jobvite eId not found.")
         raw_job = jobs[SOURCE_ID]
-        merged_job, evidence = enrich(raw_job, snapshots)
+        merged_job, evidence = enrich(raw_job, snapshots) if args.postgres else (raw_job, None)
         source = select_job({SOURCE_ID: merged_job}, args.req)
         validate_source(source)
         base = ROOT / "private" / "public-job-arrise"
@@ -201,14 +202,16 @@ def main():
         print("Output:", folder)
         save(folder, "00_jobvite_full.json", raw_job)
         save(folder, "01_jobvite.json", source)
-        save(folder, "01_postgresql.json", evidence)
+        if args.postgres:
+            save(folder, "01_postgresql.json", evidence)
         client = Client("arrise", cfg["PINPOINT_API_KEY"])
         flows, groups = catalog(client, folder, [source])
         links = groups[norm(source["department"])]
         definitions = custom_catalog(client)
         review, body = prepare(source, flows, links, definitions, args.hours)
         resolve_workplace(client, review)
-        review["postgresql"] = evidence
+        if args.postgres:
+            review["postgresql"] = evidence
         assign_roles(client, merged_job, review, require_manager=True, require_recruiter=True,
                      jobs=jobs.values())
         if review["blockers"]:
