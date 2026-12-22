@@ -361,3 +361,126 @@ class BatchTests(unittest.TestCase):
         r = self.batch([dict(job(1), location="Unknown", workflow="Unmapped")], initial=True)["1"]
         self.assertEqual(r["unmapped_workflow"], "Unmapped")
         self.assertIn("0", r["structure_issue"])
+
+    def test_public_uses_only_jobvite_content(self):
+        jobs = [
+            job(1),
+            dict(job(2), internalOnly=True),
+            dict(job(3), private=True),
+            dict(job(4), jobType="Part-time"),
+            dict(job(5), description="<p>Intro only</p>"),
+            dict(job(6), title="Withdrawal req - 1"),
+            dict(job(7), workflow="Unmapped"),
+            dict(job(8), location="Unknown"),
+            dict(job(9), title="Duplicate"),
+        ]
+        rows_by_id = self.batch(
+            jobs, initial=True, public=True, rules={"9": {"eid": "eid9", "responsibilities": "extra"}}
+        )
+        self.assertEqual(m.public_ten.shortlist(rows_by_id, set()), ["1"])
+        attrs = rows_by_id["1"]["payload"]["data"]["attributes"]
+        self.assertEqual(attrs["visibility"], "external")
+        self.assertEqual(attrs["title"], jobs[0]["title"])
+        self.assertIn(attrs["key_responsibilities"], jobs[0]["description"])
+        self.assertIn(attrs["description"], jobs[0]["description"])
+        self.assertNotIn("hiring_manager_user_email", attrs)
+
+    def test_public_catalog_missing_never_fabricated(self):
+        def get_rows(route, **params):
+            data = rows(route, **params)
+            if route == "custom_fields":
+                data.append(
+                    {
+                        "id": "99",
+                        "attributes": {"required": True, "name": "Entity", "resource_type": "job"},
+                    }
+                )
+            return data
+
+        self.client.rows.side_effect = get_rows
+        self.assertEqual(self.batch([job(1)], initial=True)["1"]["state"], "blocked")
+        row = self.batch([job(1)], initial=True, public=True)["1"]
+        self.assertEqual(row["missing_fields"], {"99": "Entity"})
+        self.assertNotIn(
+            "99",
+            [
+                i["relationships"]["custom_field"]["data"]["id"]
+                for i in row["payload"].get("included", [])
+            ],
+        )
+
+    def test_public_revalidation(self):
+        rows_by_id = self.batch([job(1), job(2)], initial=True, public=True)
+        prior = {"public_ids": ["1"], "results": rows_by_id}
+        now = deepcopy(rows_by_id)
+        now["1"]["updated"] = 123
+        reviewed = m.public_ten.reviewed(prior, now, set())
+        with self.assertRaises(m.Stop):
+            m.selected(reviewed, now)
+        now["1"]["state"] = "pending"
+        with self.assertRaises(m.Stop):
+            m.public_ten.reviewed(prior, now, {"eid1"})
+
+    def test_public_timeout_not_retried(self):
+        result = self.batch([job(1)], initial=True, public=True)
+        self.client.request.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            m.apply(self.client, result, self.folder, self.folder, defer=True, public=True)
+        self.assertEqual(m.public_ten.reserved(self.folder), {"eid1"})
+        with self.assertRaises(m.Stop):
+            m.apply(self.client, result, self.folder, self.folder, defer=True, public=True)
+        self.client.request.assert_called_once()
+
+    def test_public_cli_preview_and_publish_ten(self):
+        cfg = {
+            "PINPOINT_SUBDOMAIN": "arrise",
+            "JOBVITE_BASE_URL": "https://api.jobvite.com",
+            "PINPOINT_API_KEY": "fake",
+        }
+        roster = [job(i) for i in range(199)]
+        m.save(self.folder, "open_requisitions.json", roster)
+        runs = self.folder / "runs"
+        base = self.folder / "base"
+        sent = {}
+
+        def request(route, body=None):
+            if body is not None:
+                self.assertEqual(route, "jobs")
+                doc = deepcopy(body)
+                remote = str(len(sent) + 1)
+                doc["data"]["id"] = remote
+                sent[remote] = doc
+                return doc
+            return sent[route.split("/")[1].split("?")[0]]
+
+        self.client.request.side_effect = request
+        with (
+            patch.multiple(m, PRIVATE=self.folder, BATCH=runs, BASE=base),
+            patch.object(m, "settings", return_value=cfg),
+            patch.object(m, "load_jobs", return_value={j["eId"]: j for j in roster}),
+            patch.object(m, "BatchClient", return_value=self.client),
+            patch(
+                "ats.job_verify.public_listings",
+                return_value=[{"url": "https://example.org/jobs/1", "location": "Malta"}],
+            ),
+        ):
+            args = ["migrate_jobs", "--public-10"]
+            with patch("sys.argv", args):
+                m.main()
+            self.assertEqual(sent, {})
+            folder = next(runs.iterdir())
+            plan = m.read(folder / "plan.json")
+            self.assertEqual(len(plan["public_ids"]), 10)
+            args += ["--apply", "arrise", "--plan", folder.name]
+            with patch("sys.argv", args):
+                m.main()
+            self.assertEqual(len(sent), 10)
+            self.assertEqual(len(m.public_ten.reserved(base)), 10)
+            for doc in sent.values():
+                attrs = doc["data"]["attributes"]
+                self.assertEqual((attrs["status"], attrs["visibility"]), ("open", "external"))
+            report = next(x for x in runs.iterdir() if x != folder) / "public_review.html"
+            self.assertEqual(report.read_text(encoding="utf-8").count("Verified · listed"), 10)
+            with patch("sys.argv", args), self.assertRaises(SystemExit):
+                m.main()
+            self.assertEqual(len(sent), 10)

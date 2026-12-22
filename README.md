@@ -16,6 +16,43 @@ necesita JOBVITE_BASE_URL (api.jobvite.com por HTTPS), JOBVITE_API_KEY,
 JOBVITE_API_SECRET, PINPOINT_SUBDOMAIN=arrise y PINPOINT_API_KEY. El comando
 no abre SSH ni PostgreSQL y no procesa aplicaciones ni candidatos.
 
+### Piloto público de hasta diez vacantes reales
+
+Desde la raíz del proyecto, ejecuta la consulta de solo lectura.
+
+```powershell
+python -m ats.migrate_jobs --public-10
+```
+
+Este modo incluye las reglas del lote inicial y difiere la asignación de usuarios.
+Selecciona solo empleos abiertos y externos según la API de Jobvite. Excluye
+las retiradas, vacantes internas o privadas, conflictos de jornada, excepciones
+manuales y casos sin estructura, workflow o responsabilidades identificables.
+Prioriza las propuestas con menos campos personalizados pendientes. No completa
+valores desconocidos. Solo en este piloto, los campos personalizados que el
+catálogo indica como obligatorios pero faltan se muestran en el informe para
+validación final de Pinpoint. El servidor puede rechazar la creación.
+
+En la carpeta indicada por Output, revisa `public_review.html`, las fuentes
+`jobvite-*.json` y los atributos de `plan.json`. El ID del plan debe ser nuevo.
+El comando impreso al final publica en producción con el título de origen,
+`open`, `external` y `notify=false`. No hay borradores ni aprobación de Pinpoint.
+Puede aceptar candidatos inmediatamente. No uses `--all-ready` para el piloto.
+
+```powershell
+python -m ats.migrate_jobs --public-10 --apply arrise --plan ID
+```
+
+La segunda ejecución vuelve a consultar ambas APIs y compara las propuestas
+seleccionadas. Nunca sustituye automáticamente una por otra. Guarda el resultado
+en el nuevo `public_review.html` después de cada creación y verificación.
+Los enlaces aparecen cuando el portal devuelve la vacante por su ID.
+El informe está en inglés para revisión del equipo. Los JSON son internos.
+En caso de error, las vacantes anteriores siguen publicadas. Revisa el último
+ID y, si existe, `04_pinpoint_error.json` antes de intentar otra ejecución.
+El límite de diez intentos es acumulado en el registro SQLite local. Usa
+el mismo equipo y conserva el registro incluso si se interrumpe la conexión.
+
 ### Primera carga antes de aprovisionar usuarios
 
 Para el lote de 199 usa una vista previa nueva con asignaciones diferidas.

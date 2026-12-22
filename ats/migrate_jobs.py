@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from http.client import HTTPException
 from uuid import uuid4
 
+from . import public_ten
 from .compare import load_jobs
 from .config import ROOT, settings
 from .fields import norm
@@ -105,12 +106,16 @@ def zero_openings(value):
     return bool(re.fullmatch(r"0+(?:[.]0+)?", str(value).strip()))
 
 
-def prepare_job(client, job, jobs, workflows, links, definitions, hours, rule, defer, initial=False):
+def prepare_job(
+    client, job, jobs, workflows, links, definitions, hours, rule, defer, initial=False, public=False
+):
     req = str(job["requisitionId"])
     src = select_job(jobs, req)
     if not norm(src["title"]) or not src["division_source"]["names"]:
         raise Stop("Missing title or division")
     target = visibility(job)
+    if public:
+        public_ten.check_source(job, target, rule)
     src.update(
         countryName=job.get("locationCountry"),
         city=job.get("locationCity"),
@@ -179,7 +184,12 @@ def prepare_job(client, job, jobs, workflows, links, definitions, hours, rule, d
         validation = inspect_job(body, definitions)
         review["validation"] = validation
         review["blockers"].extend(validation["issues"])
-        review["blockers"].extend("required custom field " + k for k in validation["required_not_sent"])
+        if public:
+            public_ten.check_content(job, attrs)
+        else:
+            review["blockers"].extend(
+                "required custom field " + k for k in validation["required_not_sent"]
+            )
     return review, body if not review["blockers"] else None
 
 
@@ -213,7 +223,18 @@ def duplicate(job, existing, link=None):
 
 
 def plan(
-    client, jobs, pairs, hours, folder, previous, *, defer=False, rules=None, initial=False, excluded=()
+    client,
+    jobs,
+    pairs,
+    hours,
+    folder,
+    previous,
+    *,
+    defer=False,
+    rules=None,
+    initial=False,
+    excluded=(),
+    public=False,
 ):
     indexes = catalog_indexes(client)
     definitions = custom_catalog(client)
@@ -291,6 +312,7 @@ def plan(
                 (rules or {}).get(req, {}),
                 defer,
                 initial,
+                public,
             )
             links = review["structure_matches"]
             if "structure_link" in review["blockers"]:
@@ -318,6 +340,10 @@ def plan(
                     row["warnings"].append(
                         "Jobvite part-time overridden by confirmed full-time cohort policy"
                     )
+            if public:
+                row["workflow"] = review["workflow_name"]
+                row["missing_fields"] = review.get("validation", {}).get("required_not_sent", {})
+                row["warnings"].extend("Check required custom field " + k for k in row["missing_fields"])
             row["visibility"] = review["proposed_attributes"].get("visibility")
             row["owners"] = {k: v.get("user_id") for k, v in review["roles"].items()}
             row["deferred"] = defer
@@ -383,8 +409,13 @@ def verify_result(client, base, remote, body):
     if required - passed or any(x["state"] == "Diferente" for x in checks):
         raise Stop("Created but verification incomplete: " + remote + ". Do not repost.")
 
+    return checks
 
-def apply(client, chosen, folder, base, *, defer=False):
+
+def apply(client, chosen, folder, base, *, defer=False, public=False):
+    created = {}
+    if public and (not defer or len(chosen) > public_ten.LIMIT):
+        raise Stop("Invalid public batch")
     if client.tenant != "arrise":
         raise Stop("Unexpected tenant")
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -399,6 +430,15 @@ def apply(client, chosen, folder, base, *, defer=False):
                 or body["data"]["type"] != "jobs"
                 or attrs["status"] != "open"
                 or withdrawal(attrs)
+                or (
+                    public
+                    and (
+                        attrs["visibility"] != "external"
+                        or attrs["employment_type"] != "full_time"
+                        or attrs.get("notify") is not False
+                        or attrs["title"] != row["title"].strip()
+                    )
+                )
                 or row.get("deferred", False) != defer
                 or (defer and any(k in attrs for k in ROLES))
                 or (not defer and not all(email(attrs.get(k)) for k in ROLES))
@@ -410,12 +450,26 @@ def apply(client, chosen, folder, base, *, defer=False):
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM pilot WHERE marker=?", (eid,)).fetchone():
                 raise Stop("Ledger changed. Review " + req)
+            if public:
+                public_ten.reserve(db, eid, req)
             db.execute("INSERT INTO batch_checks VALUES (?, 0)", (eid,))
             remote = submit_once(client, db, eid, body)
             print("Created", req, "Pinpoint ID", remote, flush=True)
-            verify_result(client, base, remote, body)
+            if public:
+                created[req] = {"remote": remote, "status": "Created · check pending"}
+                public_ten.report(folder, chosen, created)
+            checks = verify_result(client, base, remote, body)
             db.execute("UPDATE batch_checks SET verified=1 WHERE marker=?", (eid,))
             db.commit()
+            if public:
+                listings = next(
+                    (x.get("received") for x in checks if x["field"] == "Portal público"), None
+                )
+                url = listings[0].get("url") if listings else None
+                created[req].update(
+                    status="Verified · listed" if url else "Verified · listing pending", url=url
+                )
+                public_ten.report(folder, chosen, created)
             save(folder, f"created-{remote}.json", {"req": req, "eid": eid, "remote": remote})
 
 
@@ -435,14 +489,24 @@ def main():
     parser.add_argument("--apply", choices=["arrise"])
     parser.add_argument("--plan", help="Reviewed dry-run ID")
     selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--public-10",
+        action="store_true",
+        help="Real open external jobs, up to ten in total. Includes --arrise-199 and --defer-owners.",
+    )
     selection.add_argument("--req")
     selection.add_argument("--all-ready", action="store_true")
     args = parser.parse_args()
+    if args.public_10:
+        args.arrise_199 = True
+        args.defer_owners = True
     if args.arrise_199 and args.expected != 199:
         parser.error("--arrise-199 requires exactly 199 snapshot entries")
     if args.apply:
-        if not (args.req or args.all_ready) or not re.fullmatch("[a-f0-9]{12}", args.plan or ""):
-            parser.error("--apply arrise requires --plan ID and --req ID or --all-ready")
+        if not (args.req or args.all_ready or args.public_10) or not re.fullmatch(
+            "[a-f0-9]{12}", args.plan or ""
+        ):
+            parser.error("--apply arrise requires --plan ID and --req ID, --public-10 or --all-ready")
     elif args.plan or args.req or args.all_ready:
         parser.error("Run without flags to preview, or specify --apply arrise")
     try:
@@ -475,6 +539,8 @@ def main():
             raise Stop("Invalid private/job_overrides.json")
         if args.apply:
             prior = read(BATCH / args.plan / "plan.json")
+            if prior.get("public_10", False) != args.public_10:
+                raise Stop("Wrong plan type. Generate a matching preview.")
             if prior.get("arrise_199") != args.arrise_199:
                 raise Stop("Batch rules changed. Run a fresh preview.")
             if prior.get("defer_owners") != args.defer_owners:
@@ -515,12 +581,27 @@ def main():
             rules=rules,
             initial=args.arrise_199,
             excluded=excluded,
+            public=args.public_10,
         )
+        ids = []
+        if args.public_10:
+            used = public_ten.reserved(BASE)
+            if args.apply:
+                reviewed = public_ten.reviewed(prior, results, used)
+                ids = list(reviewed)
+            else:
+                ids = public_ten.shortlist(results, used)
+            preview = {k: results[k] for k in ids}
+            print("PUBLIC | open / external | selected:", len(ids), "| prior reservations:", len(used))
+            public_ten.save_source(folder, preview, jobs)
+            public_ten.report(folder, preview, {})
         save(
             folder,
             "plan.json",
             {
                 "pairs": pairs,
+                "public_10": args.public_10,
+                "public_ids": ids,
                 "defer_owners": args.defer_owners,
                 "arrise_199": args.arrise_199,
                 "results": results,
@@ -561,11 +642,17 @@ def main():
         print("7694:", summary.get("7694"))
         if not args.apply:
             print("Preview only. Plan:", run)
+            if args.public_10 and ids:
+                print(
+                    "To publish these real vacancies:",
+                    "python -m ats.migrate_jobs --public-10 --apply arrise --plan",
+                    run,
+                )
             return
-        chosen = selected(prior["results"], results, args.req)
+        chosen = selected(reviewed if args.public_10 else prior["results"], results, args.req)
         if not chosen:
             raise Stop("No new ready requisitions selected.")
-        apply(client, chosen, folder, BASE, defer=args.defer_owners)
+        apply(client, chosen, folder, BASE, defer=args.defer_owners, public=args.public_10)
         print("Created and verified:", len(chosen))
     except (Stop, ValueError, RuntimeError, OSError, HTTPException, sqlite3.Error) as exc:
         parser.exit(1, str(exc) + "\n")
