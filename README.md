@@ -350,3 +350,14 @@ and duplicate titles before retiring the old local marker. The command never
 deletes a job. A successful response for 641122, an access failure or an
 uncertain prior write prevents replacement. Verification queries users by
 job role to check the actual assignments.
+
+### Corporate email migration
+
+Role lookup checks the original email first. When there is no exact match
+it tries the same local part across arrise.com and arriselive.com only.
+A domain change requires a unique active-looking account plus matching full
+name or employee ID. Conflicting employee IDs or names prevent assignment.
+The console prints domain counts, while the private review and workbook
+show the actual lookup addresses. Zero results only describe API-visible
+accounts. Review provisioning and access if neither domain matches.
+No accounts are created and no visibility lists are changed.

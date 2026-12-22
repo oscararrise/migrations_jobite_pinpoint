@@ -31,7 +31,10 @@ def comparison(source, review):
     for label, key in (("Requisición", "requisitionId"), ("ID de origen", "eId")):
         yield label, display(key, source[key]), "Solo referencia local"
     for dest, role in review.get("roles", {}).items():
-        yield role["source"], display(role["source"], role["email"]), display(dest, role["reason"] or attrs[dest])
+        result = role["reason"] or attrs[dest]
+        if role["reason"] and role.get("lookups"):
+            result += "\n" + "\n".join(f"{r['email']} · {r['matches']}" for r in role["lookups"])
+        yield role["source"], display(role["source"], role["email"]), display(dest, result)
     for key in source.get("unmapped_keys", []):
         yield key, key, "Pendiente · sin equivalencia confirmada"
     for code in source.get("unmapped_codes", []):

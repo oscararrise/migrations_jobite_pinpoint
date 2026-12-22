@@ -1,5 +1,6 @@
 """Resolve primary job roles by email without provisioning or changing visibility lists."""
 import re
+import unicodedata
 
 ROLES = {
     "hiring_manager_user_email": ("primaryHiringManager", "hiringManagers", "hiring_manager_job_id"),
@@ -20,7 +21,7 @@ def email(value):
     return text if re.fullmatch(r"[^\s,;@<>]+@[^\s,;@<>]+\.[^\s,;@<>]+", text) else None
 
 
-def role_source(job, primary, group):
+def primary_records(job, primary, group):
     direct = list(records(job.get(primary + "Email")))
     people = list(records(job.get(primary)))
     members = list(records(job.get(group)))
@@ -33,39 +34,101 @@ def role_source(job, primary, group):
             selected = members
     ids = {str(p["userId"]) for p in selected if p.get("userId")}
     if len(ids) > 1:
-        return None, "Conflicto entre IDs principales"
-    selected += [p for p in members if str(p.get("userId")) in ids]
+        return [], "Conflicto entre IDs principales"
+    primary_emails = {email(p.get("email")) or email(p.get("userName")) for p in selected} - {None}
+    selected += [p for p in members if str(p.get("userId")) in ids or
+                 (email(p.get("email")) or email(p.get("userName"))) in primary_emails]
+    if len({str(p["userId"]) for p in selected if p.get("userId")}) > 1:
+        return [], "Conflicto entre IDs principales"
     if not any(email(p.get("email")) or email(p.get("userName")) for p in selected):
         if len(members) == 1 and not ids:
             selected = members
+    if not selected:
+        return [], "Falta un correo principal inequívoco" if members else "Sin dato de origen"
+    return selected, None
+
+
+def role_source(job, primary, group):
+    return primary_address(*primary_records(job, primary, group))
+
+
+def primary_address(selected, reason):
+    if reason:
+        return None, reason
     addresses = {email(p.get("email")) for p in selected} - {None}
     if not addresses:
         addresses = {email(p.get("userName")) for p in selected} - {None}
     if len(addresses) == 1:
         return addresses.pop(), None
-    if not selected and not members:
-        return None, "Sin dato de origen"
     return None, "Falta un correo principal inequívoco"
+
+
+DOMAINS = {"arrise.com": "arriselive.com", "arriselive.com": "arrise.com"}
+
+
+def normalized_name(value):
+    text = unicodedata.normalize("NFC", value.strip().casefold()) if isinstance(value, str) else ""
+    return " ".join(text.split())
+
+
+def confirm_alias(people, attrs):
+    """Corporate email alias alone does not establish a job owner's identity."""
+    ids = {str(p["employeeId"]).strip() for p in people if p.get("employeeId")}
+    employee_id = str(attrs.get("employee_id") or "").strip()
+    if len(ids) > 1 or (ids and employee_id and employee_id not in ids):
+        return False
+    names = {(normalized_name(p.get("firstName")), normalized_name(p.get("lastName")))
+             for p in people if p.get("firstName") and p.get("lastName")}
+    target = normalized_name(attrs.get("first_name")), normalized_name(attrs.get("last_name"))
+    if names and all(target):
+        return names == {target}
+    return bool(employee_id and ids == {employee_id})
+
+
+def resolve_account(client, entry, people):
+    address = entry["email"]
+    local, domain = address.rsplit("@", 1)
+    candidates = [address]
+    if domain in DOMAINS:
+        candidates.append(local + "@" + DOMAINS[domain])
+    entry["lookups"] = []
+    for candidate in candidates:
+        matches = [u for u in client.rows("users", **{"filter[email]": candidate})
+                   if email(u["attributes"].get("email")) == candidate]
+        entry["lookups"].append({"email": candidate, "matches": len(matches)})
+        if not matches:
+            continue
+        if len(matches) != 1 or not matches[0].get("id"):
+            entry["reason"] = "Cuenta de Pinpoint ambigua"
+            return
+        attrs = matches[0]["attributes"]
+        if (attrs.get("active") is False or attrs.get("disabled") or attrs.get("deactivated_at")
+                or attrs.get("archived_at") or attrs.get("status") in {"disabled", "inactive", "archived"}):
+            entry["reason"] = "Cuenta inactiva"
+            return
+        if candidate != address and not confirm_alias(people, attrs):
+            entry["reason"] = "Dominio alternativo encontrado, identidad sin confirmar"
+            return
+        entry.update(user_id=str(matches[0]["id"]), destination_email=candidate,
+                     match="exact" if candidate == address else "verified_alias")
+        return
+    entry["reason"] = "Sin coincidencias en las cuentas visibles de Pinpoint"
 
 
 def assign_roles(client, job, review, require_manager=False):
     review["roles"] = {}
     for dest, (primary, group, _) in ROLES.items():
-        address, reason = role_source(job, primary, group)
+        people, reason = primary_records(job, primary, group)
+        address, reason = primary_address(people, reason)
         entry = review["roles"][dest] = dict(source=primary, email=address, reason=reason)
         if address:
-            matches = [u for u in client.rows("users", **{"filter[email]": address})
-                       if email(u["attributes"].get("email")) == address]
-            if len(matches) == 1 and matches[0].get("id"):
-                attrs = matches[0]["attributes"]
-                if attrs.get("active") is False or attrs.get("disabled") or attrs.get("deactivated_at"):
-                    entry["reason"] = "Cuenta inactiva"
-                else:
-                    entry["user_id"] = str(matches[0]["id"])
-                    review["proposed_attributes"][dest] = address
-            else:
-                entry["reason"] = f"Coincidencias exactas en Pinpoint: {len(matches)}"
+            resolve_account(client, entry, people)
+            if entry.get("destination_email"):
+                review["proposed_attributes"][dest] = entry["destination_email"]
         if require_manager and entry["reason"] and (dest == "hiring_manager_user_email" or
                                                    entry["reason"] != "Sin dato de origen"):
             review["blockers"].append(dest)
-        print(primary, entry["reason"] or "Pinpoint ID " + entry["user_id"])
+        domains = [item["email"].rsplit("@", 1)[1] + "=" + str(item["matches"])
+                   for item in entry.get("lookups", [])]
+        print(primary, "|", ", ".join(domains), "|",
+              entry["reason"] or entry["match"] + " Pinpoint ID " + entry["user_id"])
