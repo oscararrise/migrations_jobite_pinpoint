@@ -56,6 +56,11 @@ def comparison(source, review):
     matches = review["structure_matches"]
     result = (f"{key} · {path}" for key, path in matches.items())
     structure = next(result) if len(matches) == 1 else f"Pendiente · {len(matches)} coincidencias"
+    division = review["structure"]["company"]
+    evidence = "\n".join(display(key, value) for key, value in division["names"].items())
+    if not evidence:
+        evidence = "Sin nombre en origen · regla ARRISE"
+    yield "Company / Subsidiary", evidence, display("structure_link", review["structure"]["reason"] or structure)
     for label, key in (("Departamento", "department"), ("Ubicación", "location")):
         yield label, display(key, source[key]), display("structure_link", structure)
     for dest, item in review["extra"].items():
@@ -78,7 +83,7 @@ def comparison(source, review):
         status = {"missing": "Sin dato de origen", "conflict": "Conflicto en origen",
                   "review": "Pendiente de mapear"}.get(field["status"])
         result = field.get("converted", field.get("reason", status))
-        if public and code == "business_unit" and "Commercial" in field["values"]:
+        if code == "business_unit" and field["values"]:
             target = "structure_link"
             result = structure
         if code == "gross_annual_salary_local_currency" and field["values"]:
@@ -87,6 +92,12 @@ def comparison(source, review):
 
 
 def export_comparison(path, source, review):
+    state = "Con pendientes" if review["blockers"] else "Para revisión"
+    title = f"Req {source['requisitionId']}  |  {state}  |  Propuesta sin insertar en Pinpoint"
+    export_table(path, title, comparison(source, review))
+
+
+def export_table(path, title, rows):
     book = Workbook()
     sheet = book.active
     sheet.title = "Requisición"
@@ -95,10 +106,9 @@ def export_comparison(path, source, review):
     for col, width in zip("ABC", (30, 65, 65)):
         sheet.column_dimensions[col].width = width
     sheet.merge_cells("A1:C1")
-    state = "Con pendientes" if review["blockers"] else "Para revisión"
     sheet.append(["Dato", "En Jobvite", "En Pinpoint"])
-    sheet["A1"] = f"Req {source['requisitionId']}  |  {state}  |  Propuesta sin insertar en Pinpoint"
-    for row in comparison(source, review):
+    sheet["A1"] = title
+    for row in rows:
         # Split long descriptions instead of silently truncating Excel cells.
         chunks = [wrap(value, 550, replace_whitespace=False, drop_whitespace=False) or [""] for value in row]
         for i in range(max(map(len, chunks))):

@@ -20,7 +20,7 @@ class JobPreviewTests(unittest.TestCase):
     def preview(self, **changes):
         source = select_job(self.jobs, "7694")
         source.update(changes)
-        return build_preview(source, {"1": "Support"}, {"2": "Promotions / London"})
+        return build_preview(source, {"1": "Support"}, {"2": "ARRISE / London / Promotions"})
 
     def test_job_state_and_unique_source(self):
         for jobs in ({}, dict(self.jobs, B=self.job),
@@ -51,7 +51,7 @@ class JobPreviewTests(unittest.TestCase):
     def test_ambiguous_catalogs(self):
         review, body = build_preview(select_job(self.jobs, "7694"),
                                      {"1": "Support", "2": "Support"},
-                                     {"3": "A / London", "4": "B / London"})
+                                     {"3": "ARRISE / London / A / Promotions", "4": "ARRISE / London / B / Promotions"})
         self.assertEqual(review["blockers"], ["selected_hiring_workflow_id", "structure_link"])
         self.assertIsNone(body)
 
@@ -62,7 +62,7 @@ class JobPreviewTests(unittest.TestCase):
         request.side_effect = [
             {"data": [{"id": "1", "attributes": {"name": "Support"}}]},
             {"data": [{"id": "2", "attributes": {"name": "Promotions"}}]},
-            {"data": [{"id": "3", "attributes": {"names": ["Promotions", "London"]}}]},
+            {"data": [{"id": "3", "attributes": {"names": ["ARRISE", "London", "Promotions"]}}]},
             {"data": [{"id": "45570", "attributes": {"name": "Internal job title",
                        "resource_type": "job", "field_type": "text"}}]},
         ]

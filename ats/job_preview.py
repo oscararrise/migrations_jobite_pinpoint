@@ -12,6 +12,7 @@ from .fields import filled, norm
 from .job_mapping import EXTRA_CODES, EXTRA_KEYS, add_custom_fields, custom_catalog, extend_attributes
 from .job_report import export_comparison
 from .pilot import Client, Stop, catalog
+from .structure import ID_KEYS, SUBSIDIARY_KEYS, company_evidence, resolve
 
 JOB_FIELDS = (
     "requisitionId", "eId", "jobState", "title", "description", "keyResponsibilities",
@@ -50,11 +51,12 @@ def select_job(jobs, req):
         raise Stop("Expected exactly one open requisition with this ID.")
     job = matches[0]
     source = {key: job.get(key) for key in JOB_FIELDS}
+    source["division_source"] = company_evidence(job)
     source["customField"] = [
         {"fieldCode": item["fieldCode"], "value": item.get("value")}
         for item in job.get("customField") or [] if item.get("fieldCode") in JOB_LABELS
     ]
-    source["unmapped_keys"] = sorted(set(job) - set(JOB_FIELDS) - {"customField"})
+    source["unmapped_keys"] = sorted(set(job) - set(JOB_FIELDS) - set(SUBSIDIARY_KEYS + ID_KEYS) - {"customField"})
     source["unmapped_codes"] = sorted({item["fieldCode"] for item in job.get("customField") or []
                                         if isinstance(item.get("fieldCode"), str)
                                         and item["fieldCode"] not in JOB_LABELS})
@@ -91,16 +93,9 @@ def build_preview(source, workflows, links, definitions=()):
     """Use department-scoped links. Never choose the first ambiguous match."""
     target = WORKFLOWS.get(norm(source["workflow"]))
     matches = [key for key, name in workflows.items() if norm(name) == target]
-    location = norm(source["location"])
-    choices = {key: path for key, path in links.items()
-               if location and location in {norm(part) for part in path.split(" / ")}}
+    structure = resolve(source, links)
+    choices = structure["matches"]
     fields = field_review(source)
-    if len(choices) > 1:
-        hints = {norm(v) for key in ("site", "business_unit") for v in fields[key]["values"] if norm(v)}
-        refined = {key: path for key, path in choices.items()
-                   if hints and hints <= {norm(v) for v in path.split(" / ")}}
-        if refined:
-            choices = refined
     types = [source["jobType"], *fields["contract_type"]["values"]]
     hours = {HOURS[norm(value)] for value in types if norm(value) in HOURS}
     texts = [source["keyResponsibilities"], *fields["list_of_main_responsibilities"]["values"]]
@@ -127,6 +122,7 @@ def build_preview(source, workflows, links, definitions=()):
     blockers.extend(code for code, field in fields.items() if field["status"] == "conflict")
     extra = extend_attributes(source, fields, attrs)
     review = {
+        "structure": structure,
         "extra": extra, "responsibilities_section": section,
         "proposed_attributes": attrs, "workflow_name": workflows.get(attrs["selected_hiring_workflow_id"]),
         "blockers": blockers, "workflow_matches": matches, "structure_matches": choices,
@@ -168,6 +164,8 @@ def run(req, cfg, root):
     report = folder / "job_comparison.xlsx"
     export_comparison(report, source, review)
     print("Excel:", report.resolve())
+    if review["structure"]["reason"]:
+        print(review["structure"]["reason"])
     if body is None:
         print("jobType:", source["jobType"], "| contract_type:", review["fields"]["contract_type"]["values"])
         print("location:", source["location"], "| matching structures:", len(review["structure_matches"]))

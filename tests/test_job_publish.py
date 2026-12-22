@@ -3,8 +3,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
 
-from ats.job_publish import choose_structure, prepare, publish, Stop
+from ats.job_publish import prepare, publish, Stop
 from ats.job_preview import select_job
+from ats.structure import resolve
 
 
 class PublicJobTests(unittest.TestCase):
@@ -17,7 +18,7 @@ class PublicJobTests(unittest.TestCase):
                    customField=[dict(fieldCode="site", value="Malta"),
                                 dict(fieldCode="business_unit", value="Commercial")])
         self.source = select_job({"a": job}, "7694")
-        self.links = {"8": "Promotions / Commercial / Malta, Sliema"}
+        self.links = {"8": "ARRISE / Malta - Sliema / Commercial / Promotions"}
         self.client = Mock(tenant="arrise")
         self.client.rows.return_value = []
         self.temp = TemporaryDirectory()
@@ -27,16 +28,16 @@ class PublicJobTests(unittest.TestCase):
     def plan(self):
         return prepare(self.source, {"26930": "Support"}, self.links, [], "full_time")[1]
 
-    def test_six_location_matches(self):
-        options = {str(i): f"Promotions / Team {i} / Malta, Sliema" for i in range(5)}
-        options.update(self.links)
-        self.assertEqual(choose_structure(options), self.links)
-        with self.assertRaises(Stop):
-            choose_structure(options, "2")
-        with self.assertRaises(Stop):
-            choose_structure(dict(options, other=self.links["8"]))
-        with self.assertRaises(Stop):
-            choose_structure({"x": "Commercial / Gibraltar"}, "x")
+    def test_live_catalog_example(self):
+        options = {"1549385": "ARRISE / Malta - Sliema / Commercial / Promotions",
+                   "1549429": "ARRISE Live / Malta - Sliema / Commercial / Promotions",
+                   "1549471": "Pragmatic Play / Malta - Sliema / Commercial / Promotions"}
+        review, body = prepare(self.source, {"26930": "Support"}, options, [], "full_time")
+        self.assertEqual(list(review["structure_matches"]), ["1549385"])
+        self.assertEqual(body["data"]["relationships"]["structure_link"]["data"]["id"], "1549385")
+        self.assertTrue(resolve(self.source, dict(options, other=options["1549385"]))["reason"])
+        del options["1549385"]
+        self.assertFalse(resolve(self.source, options)["matches"])
 
     def test_sections_and_public_location(self):
         attrs = self.plan()["data"]["attributes"]

@@ -15,14 +15,14 @@ class JobMappingTests(unittest.TestCase):
         job["customField"] = [dict(fieldCode=k, value=v) for k, v in (custom or {}).items()]
         self.source = select_job({"x": job}, "12")
         self.review, body = build_preview(self.source, {"1": "Support"},
-                                         {"2": "Sales / London"}, definitions)
+                                         {"2": "ARRISE / London / Sales"}, definitions)
         return body
 
     def test_six_fields_in_json_and_workbook(self):
-        body = self.preview(company="Company", remoteType="Hybrid", salaryMin="45000",
+        body = self.preview(company="ARRISE", remoteType="Hybrid", salaryMin="45000",
                             salaryMax=50000, salaryCurrency="eur", salaryFrequency="Annual")
         attrs = body["data"]["attributes"]
-        expected = dict(company_name_override="Company", workplace_type="hybrid",
+        expected = dict(company_name_override="ARRISE", workplace_type="hybrid",
                         compensation_minimum=45000, compensation_maximum=50000,
                         compensation_currency="EUR", compensation_frequency="year")
         rows = list(comparison(self.source, self.review))

@@ -32,24 +32,6 @@ def validate_source(source):
             raise Stop("Check source " + code)
 
 
-def choose_structure(links, requested=None):
-    malta = {}
-    for key, path in links.items():
-        names = {norm(part) for part in path.split(" / ")}
-        if names & {"malta sliema", "sliema malta"} or {"malta", "sliema"} <= names:
-            malta[key] = path
-    commercial = {k: v for k, v in malta.items()
-                  if "commercial" in {norm(part) for part in v.split(" / ")}}
-    options = commercial or malta
-    if requested and requested in options:
-        return {requested: options[requested]}
-    if not requested and len(commercial) == 1:
-        return commercial
-    for key, path in sorted(options.items()):
-        print("Structure", key, path)
-    raise Stop("Select the correct Commercial structure from the listed Malta IDs with --structure ID.")
-
-
 def split_sections(html):
     """Move intact HTML sections into Pinpoint without repeating them in the description."""
     pattern = re.compile(r"<h([1-6])[^>]*>\s*([^<>]+?)\s*</h\1>", re.I)
@@ -95,10 +77,6 @@ def prepare(source, workflows, links, definitions, hours):
     if known and known != {norm(hours)}:
         raise Stop("Working hours conflict with Jobvite.")
     prepared["jobType"] = hours
-    # Match the exact catalog location spelling after validating the source and selected link.
-    path = next(iter(links.values()))
-    prepared["location"] = next(part for part in path.split(" / ")
-                                if norm(part) in {"malta sliema", "sliema malta", "sliema"})
     review, body = build_preview(prepared, workflows, links, definitions)
     attrs = review["proposed_attributes"]
     attrs.update(title=TITLE, visibility="external", notify=False, include_in_indeed=False,
@@ -145,8 +123,7 @@ def publish(client, folder, body):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("req", choices=[REQ])
-    parser.add_argument("--hours", choices=["full_time", "part_time"], required=True)
-    parser.add_argument("--structure")
+    parser.add_argument("--hours", choices=["full_time", "part_time"], default="full_time")
     parser.add_argument("--apply", choices=["arrise"])
     args = parser.parse_args()
     try:
@@ -163,11 +140,14 @@ def main():
         save(folder, "01_jobvite.json", source)
         client = Client("arrise", cfg["PINPOINT_API_KEY"])
         flows, groups = catalog(client, folder, [source])
-        links = choose_structure(groups["promotions"], args.structure)
-        print("Selected:", links)
+        links = groups[norm(source["department"])]
         review, body = prepare(source, flows, links, custom_catalog(client), args.hours)
         save(folder, "02_review.json", review)
         export_comparison(folder / "job_comparison.xlsx", source, review)
+        if review["structure"]["reason"]:
+            print(review["structure"]["reason"])
+        else:
+            print("Selected:", review["structure_matches"])
         if body is None:
             raise Stop("Blocked: " + ", ".join(review["blockers"]))
         save(folder, "03_pinpoint_preview.json", body)

@@ -268,8 +268,8 @@ Permanent alone does not determine hours. This command checks the source ID,
 title, posting type, Promotions department, site, business unit and workflow.
 It preserves the original title and location alternatives, moves the three
 HTML sections into separate job fields and uses Sliema, Malta for display.
-If the structure remains ambiguous, inspect the printed paths and pass
-`--structure ID` with the correct Sliema structure.
+The pilot retains full_time for 7694 only. This is not a general rule for permanent jobs.
+The structure is selected automatically. An ambiguous structure blocks publication.
 
 Adding `--apply arrise` creates one open external job, skipping the usual
 approval workflow. The command does not create applications or users.
@@ -277,3 +277,15 @@ Check the returned job ID and the public listing. Keep the local ledger
 under `private/public-job-arrise/`. A timeout or incomplete verification
 requires reconciliation in Pinpoint before another attempt. The ledger
 cannot coordinate simultaneous runs on different machines.
+
+## Automatic structure resolution
+
+Run `python -m ats.structure_audit` to check all currently open requisitions.
+The Excel and JSON files in `private/structures/` are read-only proposals.
+The audit, single preview and public 7694 pilot share one resolver.
+Use the Jobvite subsidiary name (Company in the UI), then company, then
+the ARRISE default if neither name is available. Preserve source IDs for
+traceability. Entity is a separate custom field. Conflicting division
+names or a non-ARRISE division remain unresolved under this rollout.
+Match exact division, location, business unit when present and department.
+Never select the first of several matches. The audit never creates jobs.

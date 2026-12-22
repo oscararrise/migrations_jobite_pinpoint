@@ -103,9 +103,14 @@ def first_three(cfg, ids):
             """, (ids,)).fetchall()
 
 
-def catalog(client, directory, source_jobs):
+def catalog_indexes(client):
     workflows = {str(r["id"]): r["attributes"]["name"] for r in client.rows("hiring_workflows")}
     departments = {str(r["id"]): r["attributes"]["name"] for r in client.rows("departments")}
+    return workflows, departments
+
+
+def catalog(client, directory, source_jobs, *, indexes=None):
+    workflows, departments = indexes or catalog_indexes(client)
     path = directory / "catalog.json"
     by_department = {}
     available = dict(workflows=workflows, departments=departments, structure_links=by_department)
